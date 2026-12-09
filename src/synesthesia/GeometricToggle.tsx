@@ -18,7 +18,7 @@ const COOL_PIGMENTS: Rgb[] = [
   [52, 194, 136],  // emerald
 ];
 
-// Flat, unlit warm pigments for Live / Stop
+// Flat, unlit warm pigments for Live / Active
 const WARM_PIGMENTS: Rgb[] = [
   [217, 98, 72],   // terracotta
   [217, 150, 58],  // burnt ochre
@@ -26,6 +26,16 @@ const WARM_PIGMENTS: Rgb[] = [
   [226, 132, 54],  // warm amber
   [214, 108, 76],  // persimmon
   [218, 112, 98],  // mineral coral
+];
+
+// Flat, unlit mineral dusk/amethyst pigments for Contact Idle
+const CONTACT_IDLE_PIGMENTS: Rgb[] = [
+  [132, 104, 198], // mineral amethyst
+  [104, 128, 206], // periwinkle slate
+  [158, 102, 178], // twilight orchid
+  [92, 154, 192],  // fjord slate
+  [144, 116, 188], // muted iris
+  [118, 108, 204], // dusk indigo
 ];
 
 function pick<T>(arr: readonly T[], excludeIndex = -1): { item: T; index: number } {
@@ -45,7 +55,10 @@ function rotatePoint(x: number, y: number, angle: number): Pt {
  * collinear midpoints). Apex orientation explicitly avoids the East-pointing
  * media-play cone so it always reads as deliberately strange geometry.
  */
-function randomCoolShape(lastColorIdx: number): { form: GeoForm; colorIdx: number } {
+function randomCoolShape(
+  lastColorIdx: number,
+  palette: readonly Rgb[] = COOL_PIGMENTS,
+): { form: GeoForm; colorIdx: number } {
   // Forbidden play-button cone: [-72 deg, +72 deg] around 0 rad (pointing right).
   // Apex always points unmistakably up, left, or down-left—never like a play icon.
   const minAngle = (72 * Math.PI) / 180;
@@ -64,7 +77,7 @@ function randomCoolShape(lastColorIdx: number): { form: GeoForm; colorIdx: numbe
 
   const mid = (a: Pt, b: Pt): Pt => [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
   const points: Pt[] = [v0, mid(v0, v1), v1, mid(v1, v2), v2, mid(v2, v0)];
-  const { item: color, index: colorIdx } = pick(COOL_PIGMENTS, lastColorIdx);
+  const { item: color, index: colorIdx } = pick(palette, lastColorIdx);
   return { form: { points, color }, colorIdx };
 }
 
@@ -137,14 +150,20 @@ interface GeometricToggleProps {
   active: boolean;
   onToggle: () => void;
   reducedMotion: boolean;
+  variant?: 'mic' | 'contact';
 }
 
 /**
- * The sole plain, unlit flat geometric shape on the page (lower-left corner).
- * Randomizes into a fresh cool non-play polygon when idle and morphs smoothly
- * into a fresh warm asymmetric polygon when capturing live sound.
+ * Plain, unlit flat randomized geometric shape control (lower-left for live
+ * microphone capture; lower-right for summoning the tessellated contact form).
  */
-export function GeometricToggle({ active, onToggle, reducedMotion }: GeometricToggleProps) {
+export function GeometricToggle({
+  active,
+  onToggle,
+  reducedMotion,
+  variant = 'mic',
+}: GeometricToggleProps) {
+  const idlePalette = variant === 'contact' ? CONTACT_IDLE_PIGMENTS : COOL_PIGMENTS;
   const polyRef = useRef<SVGPolygonElement>(null);
   const lastCoolIdx = useRef(-1);
   const lastWarmIdx = useRef(-1);
@@ -152,7 +171,14 @@ export function GeometricToggle({ active, onToggle, reducedMotion }: GeometricTo
 
   const currentForm = useRef<GeoForm | null>(null);
   if (!currentForm.current) {
-    const initial = randomCoolShape(-1);
+    const initial = variant === 'contact'
+      ? (() => {
+          const w = randomWarmShape(-1, lastWarmKind.current);
+          const { item: col, index: cIdx } = pick(idlePalette, -1);
+          lastWarmKind.current = w.kind;
+          return { form: { points: w.form.points, color: col }, colorIdx: cIdx };
+        })()
+      : randomCoolShape(-1, idlePalette);
     lastCoolIdx.current = initial.colorIdx;
     currentForm.current = initial.form;
   }
@@ -179,7 +205,7 @@ export function GeometricToggle({ active, onToggle, reducedMotion }: GeometricTo
       lastWarmKind.current = next.kind;
       targetForm = next.form;
     } else {
-      const next = randomCoolShape(lastCoolIdx.current);
+      const next = randomCoolShape(lastCoolIdx.current, idlePalette);
       lastCoolIdx.current = next.colorIdx;
       targetForm = next.form;
     }
@@ -215,15 +241,19 @@ export function GeometricToggle({ active, onToggle, reducedMotion }: GeometricTo
 
     animId = requestAnimationFrame(step);
     return () => cancelAnimationFrame(animId);
-  }, [active, reducedMotion]);
+  }, [active, idlePalette, reducedMotion]);
+
+  const ariaLabel = variant === 'contact'
+    ? (active ? 'Dismiss contact form' : 'Open contact form')
+    : (active ? 'Stop listening and release resonance' : 'Begin listening to sound');
 
   return (
     <button
       type="button"
-      className="geo-toggle"
+      className={`geo-toggle ${variant === 'contact' ? 'geo-toggle-contact' : ''}`}
       onClick={onToggle}
       aria-pressed={active}
-      aria-label={active ? 'Stop listening and release resonance' : 'Begin listening to sound'}
+      aria-label={ariaLabel}
     >
       <svg viewBox="0 0 48 48" className="geo-toggle-svg" shapeRendering="geometricPrecision" aria-hidden="true">
         <polygon ref={polyRef} />

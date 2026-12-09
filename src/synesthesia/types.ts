@@ -92,6 +92,19 @@ export const SPOKEN_WORD_CLIPS: readonly { slug: string; label: string; url: str
   { slug: 'synesthesia', label: 'Synesthesia', url: '/words/synesthesia.mp3?v=2' },
 ];
 
+export interface ProjectLinkSpec {
+  id: string;
+  label: string;
+  href: string;
+  hueOffset: number;
+}
+
+export const PROJECT_LINKS: readonly ProjectLinkSpec[] = [
+  { id: 'ankurah', label: 'ankurah', href: 'https://ankurah.org', hueOffset: 0.02 },
+  { id: 'tay', label: 'tay', href: 'https://crates.io/crates/tay', hueOffset: 0.34 },
+  { id: 'koinon', label: 'koinon group', href: 'https://koinon.group', hueOffset: 0.62 },
+];
+
 export interface SynesthesiaParams {
   /** Authentic 3D WebGPU Luminous Threads visibility/intensity (0..1 -> 0-100%). */
   threads: number;

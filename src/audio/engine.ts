@@ -351,6 +351,9 @@ export class SynestheticAudioEngine {
   private wordActiveUntil = 0;
   private wordBusGain: GainNode | null = null;
   private wordDirectSpeakerGain: GainNode | null = null;
+  private mouseQuiet = false;
+  private mouseQuietTimer = 0;
+  private wordDeferredByMouse = false;
   private graphBuilt = false;
 
   private settings: ChorusSettings = {
@@ -465,6 +468,42 @@ export class SynestheticAudioEngine {
     this.syncParams();
     if (!muted) this.syncWordScheduler();
     this.emitStatus();
+  }
+
+  /**
+   * Enters a mild quieting mode while the user is actively moving the mouse:
+   * lowers background music gently (~-5 dB) without stopping it, and pauses
+   * spoken words until ~2.2s after mouse movement ceases.
+   */
+  notifyMouseActivity(): void {
+    if (this.disposed) return;
+    const wasQuiet = this.mouseQuiet;
+    this.mouseQuiet = true;
+    if (!wasQuiet) {
+      this.syncParams(true);
+    }
+    if (this.mouseQuietTimer) {
+      window.clearTimeout(this.mouseQuietTimer);
+    }
+    this.mouseQuietTimer = window.setTimeout(() => {
+      this.mouseQuietTimer = 0;
+      if (this.disposed) return;
+      this.mouseQuiet = false;
+      this.syncParams(true);
+      if (
+        this.wordDeferredByMouse
+        && this.wordLoopRunning
+        && !this.muted
+        && this.wordLevel > 0.005
+        && this.ctx?.state === 'running'
+      ) {
+        this.wordDeferredByMouse = false;
+        if (this.wordTimer) window.clearTimeout(this.wordTimer);
+        this.wordTimer = window.setTimeout(() => {
+          void this.triggerRandomWord();
+        }, (1.1 + Math.random() * 1.4) * 1000);
+      }
+    }, 2200);
   }
 
   private emitStatus() {
@@ -591,7 +630,7 @@ export class SynestheticAudioEngine {
     this.syncParams();
   }
 
-  private syncParams() {
+  private syncParams(gentleQuietRamp = false) {
     if (!this.ctx) return;
     const now = this.ctx.currentTime;
     this.dsp?.update(this.settings, now);
@@ -606,7 +645,9 @@ export class SynestheticAudioEngine {
       : 2.0 * this.settings.outputLevel;
     this.speakerMaster?.gain.setTargetAtTime(outVol, now, 0.02);
 
-    this.ambientGain?.gain.setTargetAtTime(this.ambientLevel, now, 0.03);
+    const effectiveAmbient = this.ambientLevel * (this.mouseQuiet ? 0.56 : 1.0);
+    const ambTau = gentleQuietRamp ? 0.28 : 0.035;
+    this.ambientGain?.gain.setTargetAtTime(effectiveAmbient, now, ambTau);
     const chorusFeed = ambActive ? cSend * 0.42 : 0;
     const visualFeed = 0.95 - chorusFeed;
     const ambDirectOut = this.muted || !ambActive ? 0 : 0.85 * (1 - cSend);
@@ -672,6 +713,12 @@ export class SynestheticAudioEngine {
       return;
     }
 
+    // Pause spoken words while mouse movement quieting mode is active
+    if (this.mouseQuiet) {
+      this.wordDeferredByMouse = true;
+      return;
+    }
+
     // Skewed organic spacing (4.2s..13.8s, mean ~8.4s): occasional closer pairings (~4.5-6s)
     // mixed with spacious 9-13.5s breathing stretches so arrivals never feel metronomic!
     const scheduleNext = (minSec = 4.2, spanSec = 9.6) => {
@@ -709,6 +756,11 @@ export class SynestheticAudioEngine {
       } catch {
         buffer = undefined;
       }
+    }
+
+    if (this.mouseQuiet) {
+      this.wordDeferredByMouse = true;
+      return;
     }
 
     if (buffer && !this.disposed && this.wordLoopRunning && !this.muted && this.wordLevel > 0.005) {
@@ -1054,6 +1106,10 @@ export class SynestheticAudioEngine {
 
   destroy() {
     this.disposed = true;
+    if (this.mouseQuietTimer) {
+      window.clearTimeout(this.mouseQuietTimer);
+      this.mouseQuietTimer = 0;
+    }
     this.clearWordTimer();
     this.stopMicOnly();
     this.stopAmbientSource(true);

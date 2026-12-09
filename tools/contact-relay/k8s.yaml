@@ -1,0 +1,333 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: synesthetic
+  labels:
+    app.kubernetes.io/part-of: synesthetic-systems
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: synesthetic-contact-script
+  namespace: synesthetic
+  labels:
+    app.kubernetes.io/name: synesthetic-contact
+    app.kubernetes.io/part-of: synesthetic-systems
+data:
+  relay.mjs: |
+    import http from 'node:http';
+
+    const PORT = Number(process.env.PORT || 8080);
+    const RESEND_API_KEY = (process.env.RESEND_API_KEY || '').trim();
+    const MAIL_FROM = process.env.MAIL_FROM || 'Synesthetic Systems <contact@idp.to>';
+    const MAIL_TO = process.env.MAIL_TO || 'daniel@synesthetic.systems';
+
+    const ALLOWED_ORIGINS = new Set([
+      'https://synesthetic.systems',
+      'https://www.synesthetic.systems',
+      'http://localhost:5177',
+      'http://127.0.0.1:5177',
+      'http://192.168.1.120:5177',
+      'https://192.168.1.120:5178',
+    ]);
+
+    const WINDOW_MS = 15 * 60 * 1000;
+    const MAX_PER_WINDOW = 5;
+    const ipBuckets = new Map();
+
+    function allowRate(ip) {
+      const now = Date.now();
+      if (ipBuckets.size > 2048) {
+        for (const [k, timestamps] of ipBuckets) {
+          const fresh = timestamps.filter(t => now - t < WINDOW_MS);
+          if (fresh.length === 0) ipBuckets.delete(k);
+          else ipBuckets.set(k, fresh);
+        }
+      }
+      const prev = (ipBuckets.get(ip) || []).filter(t => now - t < WINDOW_MS);
+      if (prev.length >= MAX_PER_WINDOW) {
+        ipBuckets.set(ip, prev);
+        return false;
+      }
+      prev.push(now);
+      ipBuckets.set(ip, prev);
+      return true;
+    }
+
+    function corsHeaders(origin) {
+      const allowed = origin && ALLOWED_ORIGINS.has(origin)
+        ? origin
+        : 'https://synesthetic.systems';
+      return {
+        'Access-Control-Allow-Origin': allowed,
+        'Access-Control-Allow-Methods': 'POST, OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type',
+        'Access-Control-Max-Age': '86400',
+        'Vary': 'Origin',
+      };
+    }
+
+    function sendJson(res, status, payload, extraHeaders = {}) {
+      const body = JSON.stringify(payload);
+      res.writeHead(status, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Length': Buffer.byteLength(body),
+        ...extraHeaders,
+      });
+      res.end(body);
+    }
+
+    function stripHeaderChars(s) {
+      return String(s || '').replace(/[\r\n\0]+/g, ' ').trim();
+    }
+
+    const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+    const server = http.createServer(async (req, res) => {
+      const url = new URL(req.url || '/', 'http://localhost');
+      const origin = req.headers.origin || '';
+      const cors = corsHeaders(origin);
+
+      if (req.method === 'GET' && (url.pathname === '/health' || url.pathname === '/ready')) {
+        return sendJson(res, 200, { ok: true });
+      }
+
+      if (req.method === 'OPTIONS' && url.pathname === '/api/contact') {
+        res.writeHead(204, cors);
+        return res.end();
+      }
+
+      if (req.method !== 'POST' || url.pathname !== '/api/contact') {
+        return sendJson(res, 404, { error: 'Not found' }, cors);
+      }
+
+      if (origin && !ALLOWED_ORIGINS.has(origin)) {
+        return sendJson(res, 403, { error: 'Origin not allowed' }, cors);
+      }
+
+      const chunks = [];
+      let total = 0;
+      let tooLarge = false;
+      for await (const chunk of req) {
+        total += chunk.length;
+        if (total > 12288) {
+          tooLarge = true;
+          break;
+        }
+        chunks.push(chunk);
+      }
+      if (tooLarge) {
+        return sendJson(res, 413, { error: 'Payload too large' }, cors);
+      }
+
+      let data;
+      try {
+        data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      } catch {
+        return sendJson(res, 400, { error: 'Invalid JSON' }, cors);
+      }
+
+      // Silent honeypot drop
+      if (typeof data?.website === 'string' && data.website.trim().length > 0) {
+        return sendJson(res, 200, { ok: true }, cors);
+      }
+
+      const name = stripHeaderChars(data?.name).slice(0, 120);
+      const email = stripHeaderChars(data?.email).slice(0, 180);
+      const message = String(data?.message || '').replace(/\0/g, '').trim().slice(0, 4000);
+
+      if (!EMAIL_RE.test(email)) {
+        return sendJson(res, 400, { error: 'Valid email address required' }, cors);
+      }
+      if (!message) {
+        return sendJson(res, 400, { error: 'Message required' }, cors);
+      }
+
+      const clientIp = stripHeaderChars(
+        req.headers['x-client-ip']
+        || String(req.headers['x-forwarded-for'] || '').split(',')[0]
+        || req.socket.remoteAddress
+        || 'unknown',
+      );
+
+      if (!allowRate(clientIp)) {
+        return sendJson(res, 429, { error: 'Too many messages; please wait a few minutes.' }, cors);
+      }
+
+      if (!RESEND_API_KEY) {
+        console.error(JSON.stringify({ level: 'error', msg: 'Missing RESEND_API_KEY' }));
+        return sendJson(res, 500, { error: 'Mail relay not configured' }, cors);
+      }
+
+      const senderSummary = name ? `${name} <${email}>` : email;
+      const textBody = [
+        `New message from synesthetic.systems`,
+        ``,
+        `From:    ${senderSummary}`,
+        `Time:    ${new Date().toISOString()}`,
+        `Origin:  ${origin || 'direct'}`,
+        `IP:      ${clientIp}`,
+        `----------------------------------------`,
+        ``,
+        message,
+        ``,
+      ].join('\n');
+
+      try {
+        const upstream = await fetch('https://api.resend.com/emails', {
+          method: 'POST',
+          headers: {
+            'Authorization': `Bearer ${RESEND_API_KEY}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            from: MAIL_FROM,
+            to: [MAIL_TO],
+            reply_to: email,
+            subject: `[synesthetic.systems] Message from ${name || email}`,
+            text: textBody,
+          }),
+        });
+
+        if (!upstream.ok) {
+          const errText = await upstream.text().catch(() => '');
+          console.error(JSON.stringify({
+            level: 'error',
+            event: 'resend_error',
+            status: upstream.status,
+            detail: errText.slice(0, 300),
+          }));
+          return sendJson(res, 502, { error: 'Upstream mail delivery failed' }, cors);
+        }
+
+        const out = await upstream.json().catch(() => ({}));
+        console.log(JSON.stringify({
+          level: 'info',
+          event: 'contact_sent',
+          id: out.id || null,
+          ip: clientIp,
+        }));
+        return sendJson(res, 200, { ok: true }, cors);
+      } catch (err) {
+        console.error(JSON.stringify({
+          level: 'error',
+          event: 'relay_exception',
+          detail: String(err),
+        }));
+        return sendJson(res, 502, { error: 'Mail relay error' }, cors);
+      }
+    });
+
+    server.listen(PORT, '0.0.0.0', () => {
+      console.log(JSON.stringify({ level: 'info', event: 'listening', port: PORT }));
+    });
+
+    process.on('SIGTERM', () => {
+      server.close(() => process.exit(0));
+    });
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: synesthetic-contact
+  namespace: synesthetic
+  labels:
+    app.kubernetes.io/name: synesthetic-contact
+    app.kubernetes.io/part-of: synesthetic-systems
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: synesthetic-contact
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: synesthetic-contact
+        app.kubernetes.io/part-of: synesthetic-systems
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        topology.kubernetes.io/zone: us-west1-b
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: relay
+          image: node:22-alpine
+          command: ["node", "/app/relay.mjs"]
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            - name: PORT
+              value: "8080"
+            - name: MAIL_FROM
+              value: "Synesthetic Systems <contact@idp.to>"
+            - name: MAIL_TO
+              value: "daniel@synesthetic.systems"
+            - name: RESEND_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: synesthetic-contact-secrets
+                  key: RESEND_API_KEY
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 15
+            timeoutSeconds: 2
+            failureThreshold: 4
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+              ephemeral-storage: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+              ephemeral-storage: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: script
+              mountPath: /app
+              readOnly: true
+      volumes:
+        - name: script
+          configMap:
+            name: synesthetic-contact-script
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: synesthetic-contact
+  namespace: synesthetic
+  labels:
+    app.kubernetes.io/name: synesthetic-contact
+    app.kubernetes.io/part-of: synesthetic-systems
+  annotations:
+    cloud.google.com/neg: '{"exposed_ports":{"80":{"name":"synesthetic-contact-gke-neg"}}}'
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: synesthetic-contact
+  ports:
+    - name: http
+      port: 80
+      protocol: TCP
+      targetPort: http

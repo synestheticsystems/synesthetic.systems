@@ -293,6 +293,64 @@ export function buildWordmarkStrands(width: number, height: number, stacked: boo
 }
 
 /**
+ * Builds a single-line luminous-thread link word weave (`ankurah`, `tay`, `koinon group`)
+ * using the exact same `Inter Variable` 250 quadratic-Bezier strand algorithm as the wordmark.
+ */
+export function buildLinkWordStrands(
+  rawText: string,
+  fontSize: number,
+  hueOffset = 0,
+): { width: number; height: number; strands: WordmarkStrand[] } {
+  const text = rawText.trim().toLowerCase();
+  const measureCanvas = document.createElement('canvas');
+  const measureCtx = measureCanvas.getContext('2d');
+  const fontSpec = `250 ${fontSize}px "Inter Variable", system-ui, sans-serif`;
+  if (!measureCtx || !text) {
+    return { width: 80, height: 38, strands: [] };
+  }
+  measureCtx.font = fontSpec;
+  const textW = Math.max(28, Math.ceil(measureCtx.measureText(text).width));
+  const padX = 10;
+  const padY = 8;
+  const width = textW + padX * 2;
+  const height = Math.ceil(fontSize * 1.35) + padY * 2;
+
+  const mask = document.createElement('canvas');
+  mask.width = width;
+  mask.height = height;
+  const ctx = mask.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return { width, height, strands: [] };
+
+  ctx.font = fontSpec;
+  ctx.textBaseline = 'top';
+  ctx.fillStyle = '#fff';
+  ctx.fillText(text, padX, padY);
+
+  const pixels = ctx.getImageData(0, 0, width, height).data;
+  const rand = seededRand(hashTextSeed(text) ^ 0x51a7e2);
+  const { curves } = fitMaskFilamentCurves(pixels, width, height, fontSize, 560, 180, rand);
+
+  const strands: WordmarkStrand[] = curves.map(c => {
+    const hueT = hueOffset + (c.mx - padX) / Math.max(70, textW) * 0.72 + (rand() - 0.5) * 0.05;
+    return {
+      ax: c.ax,
+      ay: c.ay,
+      bx: c.bx,
+      by: c.by,
+      cx: c.cx,
+      cy: c.cy,
+      color: spectralCss(hueT),
+      alpha: 0.32 + rand() * 0.38,
+      width: 0.48 + rand() * 0.55,
+      phase: rand() * Math.PI * 2,
+      band: ((c.ay * 0.09) % 1 + 1) % 1,
+    };
+  });
+
+  return { width, height, strands };
+}
+
+/**
  * Builds centered stroke-fitted spectral filament geometry for a spoken word
  * using the exact same `Inter Variable` 250 quadratic-Bezier strand weave as
  * the corner wordmark, enriched with 360-degree radial outward puff vectors.

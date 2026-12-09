@@ -3,8 +3,10 @@ import '@fontsource-variable/inter';
 import { SPECTRUM_BINS, type AudioFeatures } from './audio/analyzer';
 import { SynestheticAudioEngine, type AudioStatusSnapshot } from './audio/engine';
 import { CornerWordmark } from './synesthesia/CornerWordmark';
+import { FilamentLinksBar } from './synesthesia/FilamentLinksBar';
 import { GeometricToggle } from './synesthesia/GeometricToggle';
 import { SynesthesiaRenderer } from './synesthesia/renderer';
+import { TessellatedContact } from './synesthesia/TessellatedContact';
 import { WordPuffOverlay, type WordPuffOverlayHandle } from './synesthesia/WordPuffOverlay';
 import {
   AMBIENT_TRACKS,
@@ -86,6 +88,7 @@ function App() {
 
   const [labOpen, setLabOpen] = useState(labOnLoad);
   const [pureView, setPureView] = useState(pureOnLoad);
+  const [contactOpen, setContactOpen] = useState(() => urlParams.has('contact'));
 
   const applyPreset = useCallback((id: ParadigmId) => {
     setActivePreset(id);
@@ -120,6 +123,14 @@ function App() {
 
   const handleToggleMic = useCallback(() => {
     void audioRef.current?.toggleListening();
+  }, []);
+
+  const handleToggleContact = useCallback(() => {
+    setContactOpen(prev => {
+      const next = !prev;
+      if (next) setLabOpen(false);
+      return next;
+    });
   }, []);
 
   const handleToggleMute = useCallback(() => {
@@ -182,10 +193,25 @@ function App() {
         engine.unlockAmbientIfNeeded();
       }
     };
+    // Mild quieting mode on recent mouse movement: lowers music gently & pauses spoken words
+    let lastMouseX: number | null = null;
+    let lastMouseY: number | null = null;
+    const onMouseMove = (e: PointerEvent) => {
+      if (e.pointerType && e.pointerType !== 'mouse') return;
+      if (lastMouseX !== null && lastMouseY !== null) {
+        if (Math.hypot(e.clientX - lastMouseX, e.clientY - lastMouseY) >= 2) {
+          engine.notifyMouseActivity();
+        }
+      }
+      lastMouseX = e.clientX;
+      lastMouseY = e.clientY;
+    };
+
     window.addEventListener('pointerdown', onFirstGesture, { passive: true });
     window.addEventListener('touchend', onFirstGesture, { passive: true });
     window.addEventListener('click', onFirstGesture, { passive: true });
     window.addEventListener('keydown', onFirstGesture);
+    window.addEventListener('pointermove', onMouseMove, { passive: true });
 
     return () => {
       if (testPuffTimer) window.clearTimeout(testPuffTimer);
@@ -193,6 +219,7 @@ function App() {
       window.removeEventListener('touchend', onFirstGesture);
       window.removeEventListener('click', onFirstGesture);
       window.removeEventListener('keydown', onFirstGesture);
+      window.removeEventListener('pointermove', onMouseMove);
       engine.destroy();
       audioRef.current = null;
     };
@@ -283,13 +310,23 @@ function App() {
     boot().catch(fail);
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
+      if (
+        event.target instanceof HTMLInputElement
+        || event.target instanceof HTMLTextAreaElement
+        || event.target instanceof HTMLSelectElement
+      ) {
+        return;
+      }
       if (event.key >= '1' && event.key <= '5') {
         const preset = PRESET_ORDER[Number(event.key) - 1];
         if (preset) applyPreset(preset);
       } else if (event.key === 'l' || event.key === 'L') {
         setPureView(false);
-        setLabOpen(v => !v);
+        setLabOpen(v => {
+          const next = !v;
+          if (next) setContactOpen(false);
+          return next;
+        });
       } else if (event.key === 'h' || event.key === 'H') {
         setPureView(v => {
           const next = !v;
@@ -298,7 +335,8 @@ function App() {
         });
       } else if (event.key === 'Escape') {
         setLabOpen(false);
-      } else if (event.code === 'Space') {
+        setContactOpen(false);
+      } else if (event.code === 'Space' && !(event.target instanceof HTMLButtonElement)) {
         event.preventDefault();
         handleToggleMic();
       }
@@ -353,10 +391,31 @@ function App() {
         reducedMotion={reducedMotion}
       />
 
-      {/* Sole plain, unlit randomized geometric control on the page (lower-left) */}
+      {/* Lower-left plain, unlit randomized geometric microphone control */}
       <GeometricToggle
         active={isListening}
         onToggle={handleToggleMic}
+        reducedMotion={reducedMotion}
+        variant="mic"
+      />
+
+      {/* Hidden hover-emerging luminous-thread project links along the bottom edge */}
+      <FilamentLinksBar
+        featuresRef={featuresRef}
+        reducedMotion={reducedMotion}
+      />
+
+      {/* Lower-right randomized geometric shape summoning the flying tessellated contact form */}
+      <GeometricToggle
+        active={contactOpen}
+        onToggle={handleToggleContact}
+        reducedMotion={reducedMotion}
+        variant="contact"
+      />
+
+      <TessellatedContact
+        open={contactOpen}
+        onClose={() => setContactOpen(false)}
         reducedMotion={reducedMotion}
       />
 
@@ -366,7 +425,11 @@ function App() {
           <button
             type="button"
             className="lab-toggle"
-            onClick={() => setLabOpen(v => !v)}
+            onClick={() => setLabOpen(v => {
+              const next = !v;
+              if (next) setContactOpen(false);
+              return next;
+            })}
             aria-expanded={labOpen}
             aria-controls="synesthesia-lab"
           >
