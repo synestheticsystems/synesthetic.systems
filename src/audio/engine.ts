@@ -37,6 +37,14 @@ export interface ChorusSettings {
 const FDN_DELAYS_SEC = [0.053, 0.067, 0.083, 0.101] as const;
 const FDN_MEAN_LOOP_SEC = (0.053 + 0.067 + 0.083 + 0.101) / 4;
 
+// Skip quiet fade-in leaders on initial track start while preserving full-track gapless looping
+const TRACK_START_OFFSETS_SEC: Partial<Record<AmbientTrackId, number>> = {
+  haze: 1.85,
+  'black-forest': 1.0,
+  office: 0.8,
+  'suburban-evening': 0.8,
+};
+
 // Unitary 4x4 Hadamard scattering matrix (H^T * H = I) -> unconditionally stable for |g| < 1
 const HADAMARD_4X4: readonly (readonly number[])[] = [
   [ 0.5,  0.5,  0.5,  0.5],
@@ -323,15 +331,15 @@ export class SynestheticAudioEngine {
   private ambientVisualSend: GainNode | null = null;
   private ambientChorusGain: GainNode | null = null;
   private ambientSpeakerGain: GainNode | null = null;
-  private ambientSource: AudioBufferSourceNode | null = null;
+  private ambientAudio: HTMLAudioElement | null = null;
+  private ambientMediaNode: MediaElementAudioSourceNode | null = null;
   private ambientSourceGain: GainNode | null = null;
-  private ambientBuffers = new Map<AmbientTrackId, AudioBuffer>();
+  private activeAmbientTrack: AmbientTrackId = 'none';
   private ambientTrack: AmbientTrackId = 'haze';
   private ambientLevel = 0.35;
   private ambientChorus = 0.0;
   private ambientPlaying = false;
   private ambientMissing = false;
-  private ambientReqId = 0;
 
   // Randomized ~5s spoken conceptual words (Daniel 1 voice) routed into spatial stereo + Stereo Chorus
   private wordLevel = 0.58;
@@ -361,9 +369,14 @@ export class SynestheticAudioEngine {
   private onStatus?: (status: AudioStatusSnapshot) => void;
   private onWord?: (event: SpokenWordEvent) => void;
 
-  constructor(onStatus?: (status: AudioStatusSnapshot) => void, testSignalEnabled = false) {
+  constructor(
+    onStatus?: (status: AudioStatusSnapshot) => void,
+    testSignalEnabled = false,
+    initiallyMuted = false,
+  ) {
     this.onStatus = onStatus;
     this.testSignalEnabled = testSignalEnabled;
+    this.muted = initiallyMuted;
   }
 
   setWordListener(listener?: (event: SpokenWordEvent) => void) {
@@ -371,12 +384,13 @@ export class SynestheticAudioEngine {
   }
 
   getStatus(): AudioStatusSnapshot {
+    const ctxRunning = this.ctx?.state === 'running';
     return {
       state: this.state,
-      audioUnlocked: this.ctx?.state === 'running',
+      audioUnlocked: Boolean(ctxRunning),
       micDenied: this.micDenied,
       muted: this.muted,
-      ambientPlaying: this.ambientPlaying,
+      ambientPlaying: Boolean(ctxRunning && this.ambientPlaying && !this.muted),
       ambientMissing: this.ambientMissing,
     };
   }
@@ -401,29 +415,55 @@ export class SynestheticAudioEngine {
     if (partial.ambientChorus !== undefined) this.ambientChorus = Math.max(0, Math.min(1, partial.ambientChorus));
     if (partial.wordLevel !== undefined) this.wordLevel = Math.max(0, Math.min(1, partial.wordLevel));
     this.syncParams();
-    if (trackChanged && (this.ctx || unlock)) {
-      void this.startOrSwitchAmbient();
-    } else if (unlock && !this.ambientPlaying && this.ambientTrack !== 'none') {
-      void this.startOrSwitchAmbient();
+    if (trackChanged && !this.muted && (this.ctx || unlock)) {
+      this.prepareAndPlayAmbient(unlock);
+    } else if (unlock && !this.muted) {
+      this.unlockAmbientIfNeeded();
     }
-    this.syncWordScheduler(unlock);
+    this.syncWordScheduler();
   }
 
-  async unlockAmbientIfNeeded(): Promise<void> {
+  /**
+   * Preloads the selected ambient stream immediately on page load and attempts
+   * optimistic autoplay (succeeds immediately on engaged tabs; otherwise stays
+   * pre-buffered at the track's musical entry offset for <20ms start on first tap).
+   */
+  startAmbientAutostart() {
     if (this.disposed || this.muted) return;
-    if (this.ambientTrack !== 'none' && (!this.ambientPlaying || this.ctx?.state !== 'running')) {
-      await this.startOrSwitchAmbient();
-    } else if (this.wordLevel > 0.005 && (!this.ctx || this.ctx.state !== 'running')) {
-      await this.ensureContext();
+    if (this.ambientTrack !== 'none') {
+      this.prepareAndPlayAmbient(true);
+    } else if (this.wordLevel > 0.005) {
+      this.ensureContextSync(true);
     }
-    this.syncWordScheduler(true);
+    this.syncWordScheduler();
+  }
+
+  /**
+   * Runs synchronously inside user-gesture handlers (`pointerdown`, `touchend`,
+   * `click`, `keydown`). Idempotent across multi-event gesture sequences—never
+   * cancels or restarts an in-flight download or already-playing stream!
+   */
+  unlockAmbientIfNeeded(): void {
+    if (this.disposed || this.muted) return;
+    if (this.ambientTrack !== 'none') {
+      this.prepareAndPlayAmbient(true);
+    } else if (this.wordLevel > 0.005) {
+      this.ensureContextSync(true);
+    }
+    this.syncWordScheduler();
   }
 
   setMuted(muted: boolean) {
     this.muted = muted;
-    if (muted) this.clearWordTimer();
+    if (muted) {
+      this.clearWordTimer();
+      if (this.ambientAudio && !this.ambientAudio.paused) {
+        try { this.ambientAudio.pause(); } catch { /* ignore */ }
+      }
+      this.ambientPlaying = false;
+    }
     this.syncParams();
-    if (!muted) this.syncWordScheduler(false);
+    if (!muted) this.syncWordScheduler();
     this.emitStatus();
   }
 
@@ -442,7 +482,7 @@ export class SynestheticAudioEngine {
     }
   }
 
-  private async ensureContext(): Promise<AudioContext | null> {
+  private ensureContextSync(tryResume = true): AudioContext | null {
     if (this.disposed) return null;
     this.syncIosAudioSession(this.state === 'listening');
     if (!this.ctx) {
@@ -460,12 +500,37 @@ export class SynestheticAudioEngine {
 
       this.analyzer = new SpectralAnalyzer(this.liveAnalyser, this.fxAnalyser, created.sampleRate);
       this.buildGraph(created);
+
+      created.addEventListener('statechange', () => {
+        if (this.disposed) return;
+        if (
+          created.state === 'running'
+          && !this.muted
+          && this.ambientTrack !== 'none'
+          && this.ambientAudio
+          && this.ambientAudio.paused
+        ) {
+          void this.ambientAudio.play().catch(() => {});
+        }
+        this.syncParams();
+        this.syncWordScheduler();
+        this.emitStatus();
+      });
     }
 
-    if (this.ctx.state === 'suspended') {
-      await this.ctx.resume();
+    if (tryResume && this.ctx.state === 'suspended') {
+      void this.ctx.resume().catch(() => {});
     }
     return this.disposed ? null : this.ctx;
+  }
+
+  private async ensureContext(): Promise<AudioContext | null> {
+    const ctx = this.ensureContextSync(true);
+    if (!ctx) return null;
+    if (ctx.state === 'suspended') {
+      try { await ctx.resume(); } catch { /* ignore */ }
+    }
+    return this.disposed ? null : ctx;
   }
 
   private buildGraph(ctx: AudioContext) {
@@ -584,16 +649,17 @@ export class SynestheticAudioEngine {
     this.wordLoopRunning = false;
   }
 
-  private syncWordScheduler(allowUnlock = false) {
+  private syncWordScheduler() {
     if (this.disposed || this.muted || this.wordLevel <= 0.005) {
       this.clearWordTimer();
       return;
     }
-    if (!this.ctx && !allowUnlock) return;
+    // Only count down spoken words once AudioContext is genuinely running!
+    if (!this.ctx || this.ctx.state !== 'running') return;
     if (this.wordLoopRunning) return;
 
     this.wordLoopRunning = true;
-    // Varied initial arrival (2.4..5.4s) after audio unlocks
+    // Varied initial arrival (2.4..5.4s) after audio begins running
     const initialDelayMs = (2.4 + Math.random() * 3.0) * 1000;
     this.wordTimer = window.setTimeout(() => {
       void this.triggerRandomWord();
@@ -698,36 +764,50 @@ export class SynestheticAudioEngine {
     scheduleNext(5.0, 7.0);
   }
 
-  private stopAmbientSource() {
-    const prevSrc = this.ambientSource;
+  private stopAmbientSource(immediate = false) {
+    const prevAudio = this.ambientAudio;
+    const prevMedia = this.ambientMediaNode;
     const prevGain = this.ambientSourceGain;
-    this.ambientSource = null;
+    this.ambientAudio = null;
+    this.ambientMediaNode = null;
     this.ambientSourceGain = null;
+    this.activeAmbientTrack = 'none';
     this.ambientPlaying = false;
 
-    if (prevSrc && prevGain && this.ctx && this.ctx.state === 'running') {
+    const releaseMedia = () => {
+      if (prevAudio) {
+        try { prevAudio.pause(); } catch { /* ignore */ }
+        try {
+          prevAudio.removeAttribute('src');
+          prevAudio.load();
+        } catch { /* ignore */ }
+      }
+      try { prevMedia?.disconnect(); } catch { /* ignore */ }
+      try { prevGain?.disconnect(); } catch { /* ignore */ }
+    };
+
+    if (!immediate && prevAudio && prevGain && this.ctx && this.ctx.state === 'running') {
       const now = this.ctx.currentTime;
       try {
         prevGain.gain.cancelScheduledValues(now);
         prevGain.gain.setValueAtTime(prevGain.gain.value, now);
         prevGain.gain.linearRampToValueAtTime(0, now + 0.08);
-        prevSrc.stop(now + 0.09);
       } catch {
-        try { prevSrc.stop(); } catch { /* ignore */ }
+        /* ignore */
       }
-      window.setTimeout(() => {
-        try { prevSrc.disconnect(); } catch { /* ignore */ }
-        try { prevGain.disconnect(); } catch { /* ignore */ }
-      }, 140);
-    } else if (prevSrc) {
-      try { prevSrc.stop(); } catch { /* ignore */ }
-      try { prevSrc.disconnect(); } catch { /* ignore */ }
-      try { prevGain?.disconnect(); } catch { /* ignore */ }
+      window.setTimeout(releaseMedia, 110);
+    } else {
+      releaseMedia();
     }
   }
 
-  private async startOrSwitchAmbient(): Promise<void> {
-    const reqId = ++this.ambientReqId;
+  /**
+   * Streams ambient tracks via a pre-buffered `<audio preload="auto">` element
+   * fed into `MediaElementAudioSourceNode` so playback begins after the first
+   * ~64 KB chunk (~150 ms) instead of waiting for a 6.5 MB full-file download
+   * + 3.5-minute `decodeAudioData`, and never cancels in-flight loads on extra taps.
+   */
+  private prepareAndPlayAmbient(attemptPlay: boolean): void {
     const trackId = this.ambientTrack;
     const meta = AMBIENT_TRACKS.find(t => t.id === trackId);
 
@@ -739,55 +819,90 @@ export class SynestheticAudioEngine {
       return;
     }
 
-    const ctx = await this.ensureContext();
-    if (this.disposed || !ctx || reqId !== this.ambientReqId) return;
+    const ctx = this.ensureContextSync(attemptPlay);
+    if (this.disposed || !ctx || !this.ambientGain) return;
 
-    let buffer = this.ambientBuffers.get(trackId);
-    if (!buffer) {
-      try {
-        const res = await fetch(meta.url);
-        const ct = res.headers.get('content-type') || '';
-        // Guard against Vite SPA fallback returning text/html when file isn't downloaded yet
-        if (!res.ok || ct.includes('text/html')) {
-          this.stopAmbientSource();
-          this.ambientMissing = true;
-          this.syncParams();
-          this.emitStatus();
-          return;
+    // Idempotent fast path: track element & WebAudio node are already wired!
+    if (this.ambientAudio && this.ambientMediaNode && this.activeAmbientTrack === trackId) {
+      if (attemptPlay && !this.muted && this.ambientAudio.paused) {
+        if (this.ambientSourceGain) {
+          const now = ctx.currentTime;
+          this.ambientSourceGain.gain.cancelScheduledValues(now);
+          this.ambientSourceGain.gain.setValueAtTime(0, now);
+          this.ambientSourceGain.gain.linearRampToValueAtTime(1, now + 0.14);
         }
-        const raw = await res.arrayBuffer();
-        if (this.disposed || reqId !== this.ambientReqId) return;
-        buffer = await ctx.decodeAudioData(raw);
-        this.ambientBuffers.set(trackId, buffer);
-      } catch {
-        if (reqId === this.ambientReqId) {
-          this.stopAmbientSource();
-          this.ambientMissing = true;
-          this.syncParams();
-          this.emitStatus();
-        }
-        return;
+        void this.ambientAudio.play().catch(() => {});
       }
+      return;
     }
 
-    if (this.disposed || reqId !== this.ambientReqId || !this.ambientGain) return;
     this.stopAmbientSource();
 
-    const now = ctx.currentTime;
-    const srcGain = ctx.createGain();
-    srcGain.gain.setValueAtTime(0, now);
-    srcGain.gain.linearRampToValueAtTime(1, now + 0.12);
+    const audio = new Audio();
+    audio.preload = 'auto';
+    audio.loop = true;
+    (audio as HTMLAudioElement & { playsInline?: boolean }).playsInline = true;
+    audio.src = meta.url;
 
-    const src = ctx.createBufferSource();
-    src.buffer = buffer;
-    src.loop = true;
-    src.connect(srcGain);
+    const startOffset = TRACK_START_OFFSETS_SEC[trackId] ?? 0;
+    if (startOffset > 0) {
+      const seekToEntry = () => {
+        if (this.ambientAudio !== audio || this.disposed) return;
+        try {
+          if (audio.duration > startOffset + 2 && audio.currentTime < startOffset) {
+            audio.currentTime = startOffset;
+          }
+        } catch {
+          /* ignore */
+        }
+      };
+      if (audio.readyState >= 1) seekToEntry();
+      else audio.addEventListener('loadedmetadata', seekToEntry, { once: true });
+    }
+
+    const srcGain = ctx.createGain();
+    const now = ctx.currentTime;
+    srcGain.gain.setValueAtTime(0, now);
+    srcGain.gain.linearRampToValueAtTime(1, now + 0.16);
+
+    const mediaNode = ctx.createMediaElementSource(audio);
+    mediaNode.connect(srcGain);
     srcGain.connect(this.ambientGain);
-    src.start(now);
-    this.ambientSource = src;
+
+    this.ambientAudio = audio;
+    this.ambientMediaNode = mediaNode;
     this.ambientSourceGain = srcGain;
-    this.ambientPlaying = true;
+    this.activeAmbientTrack = trackId;
     this.ambientMissing = false;
+
+    audio.addEventListener('playing', () => {
+      if (this.ambientAudio !== audio || this.disposed) return;
+      this.ambientPlaying = true;
+      this.ambientMissing = false;
+      this.syncParams();
+      this.syncWordScheduler();
+      this.emitStatus();
+    });
+
+    audio.addEventListener('pause', () => {
+      if (this.ambientAudio !== audio || this.disposed) return;
+      this.ambientPlaying = false;
+      this.syncParams();
+      this.emitStatus();
+    });
+
+    audio.addEventListener('error', () => {
+      if (this.ambientAudio !== audio || this.disposed) return;
+      this.ambientPlaying = false;
+      this.ambientMissing = true;
+      this.syncParams();
+      this.emitStatus();
+    });
+
+    // Setting audio.src with preload='auto' starts streaming immediately; attempt autoplay right away when unmuted
+    if (attemptPlay && !this.muted) {
+      void audio.play().catch(() => {});
+    }
     this.syncParams();
     this.emitStatus();
   }
@@ -835,10 +950,10 @@ export class SynestheticAudioEngine {
     this.syncIosAudioSession(true);
 
     // Ensure background ambience & spoken-word scheduler also start once audio is unlocked
-    if (!this.ambientPlaying && this.ambientTrack !== 'none') {
-      void this.startOrSwitchAmbient();
+    if (!this.muted && this.ambientTrack !== 'none') {
+      this.prepareAndPlayAmbient(true);
     }
-    this.syncWordScheduler(true);
+    this.syncWordScheduler();
 
     if (navigator.mediaDevices?.getUserMedia) {
       try {
@@ -941,7 +1056,7 @@ export class SynestheticAudioEngine {
     this.disposed = true;
     this.clearWordTimer();
     this.stopMicOnly();
-    this.stopAmbientSource();
+    this.stopAmbientSource(true);
     this.dsp?.stop();
     if (this.ctx) {
       this.ctx.close().catch(() => {});

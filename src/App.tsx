@@ -128,12 +128,16 @@ function App() {
     const nextMuted = !statusRef.current.muted;
     engine.setMuted(nextMuted);
     if (!nextMuted) {
-      void engine.unlockAmbientIfNeeded();
+      engine.unlockAmbientIfNeeded();
     }
   }, []);
 
   useEffect(() => {
-    const engine = new SynestheticAudioEngine(status => setAudioStatus(status), testSignalOnLoad);
+    const engine = new SynestheticAudioEngine(
+      status => setAudioStatus(status),
+      testSignalOnLoad,
+      mutedOnLoad,
+    );
     engine.setWordListener(event => {
       if (paramsRef.current.wordPuffs !== false) {
         wordPuffRef.current?.spawn(event);
@@ -153,6 +157,7 @@ function App() {
       wordLevel: paramsRef.current.wordLevel,
     });
     if (mutedOnLoad) engine.setMuted(true);
+    else engine.startAmbientAutostart();
     audioRef.current = engine;
 
     let testPuffTimer = 0;
@@ -170,11 +175,11 @@ function App() {
       }, 220);
     }
 
-    // Auto-unlock background ambience on first user interaction when not muted
+    // Auto-unlock background ambience on first user interaction if browser blocked initial autostart
     // (include click + touchend because iOS Safari only unlocks WebAudio on touchend/click, not pointerdown!)
     const onFirstGesture = () => {
       if (!statusRef.current.muted) {
-        void engine.unlockAmbientIfNeeded();
+        engine.unlockAmbientIfNeeded();
       }
     };
     window.addEventListener('pointerdown', onFirstGesture, { passive: true });
