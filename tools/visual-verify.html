@@ -461,31 +461,33 @@
             PROJECT_LINKS.map(l => `${l.label}->${l.href}`).join(', '),
           );
 
-          const tess = buildContactTessellation(396, 436);
+          const tess = buildContactTessellation(376, 412);
           const areas = tess.triangles.map(t => t.area).sort((a, b) => a - b);
+          const totalArea = areas.reduce((acc, a) => acc + a, 0);
+          const expectedBoxArea = 376 * 412;
           const minArea = areas[0] || 1;
           const maxArea = areas[areas.length - 1] || 1;
           const quadrants = [0, 0, 0, 0];
-          const islandCounts = { name: 0, email: 0, message: 0, send: 0, close: 0 };
+          const islandCounts = { frame: 0, name: 0, email: 0, message: 0, send: 0, close: 0 };
+          let inBox = true;
           for (const tri of tess.triangles) {
             const qx = Math.cos(tri.launchAngle) >= 0 ? 1 : 0;
             const qy = Math.sin(tri.launchAngle) >= 0 ? 2 : 0;
             quadrants[qx + qy]++;
             islandCounts[tri.island] = (islandCounts[tri.island] || 0) + 1;
+            for (const pt of [tri.a, tri.b, tri.c]) {
+              if (pt[0] < -0.01 || pt[0] > 376.01 || pt[1] < -0.01 || pt[1] > 412.01) inBox = false;
+            }
           }
-          const maxYFor = id => Math.max(...tess.triangles.filter(t => t.island === id).flatMap(t => [t.a[1], t.b[1], t.c[1]]));
-          const minYFor = id => Math.min(...tess.triangles.filter(t => t.island === id).flatMap(t => [t.a[1], t.b[1], t.c[1]]));
-          const rift1 = minYFor('email') - maxYFor('name');
-          const rift2 = minYFor('message') - maxYFor('email');
-          const rift3 = minYFor('send') - maxYFor('message');
           check(
-            tess.triangles.length >= 90
-              && maxArea / minArea > 8.0
-              && quadrants.every(q => q >= 15)
-              && Object.values(islandCounts).every(c => c >= 8)
-              && rift1 >= 12 && rift2 >= 12 && rift3 >= 12,
-            'Pure-triangle contact form builds 5 freestanding multi-sized triangle sculptures separated by open WebGPU rifts',
-            `tris=${tess.triangles.length}, islands=${JSON.stringify(islandCounts)}, rifts=${rift1.toFixed(1)}/${rift2.toFixed(1)}/${rift3.toFixed(1)}px, areaRatio=${(maxArea / minArea).toFixed(1)}x`,
+            tess.triangles.length >= 160
+              && inBox
+              && Math.abs(totalArea - expectedBoxArea) < 1.0
+              && maxArea / minArea > 25.0
+              && quadrants.every(q => q >= 20)
+              && Object.values(islandCounts).every(c => c >= 12),
+            'Cohesive water-tight pure-triangle contact form box partitions [0,W]x[0,H] exactly into frame + 3 wells + send + close',
+            `tris=${tess.triangles.length}, areaSum=${totalArea.toFixed(1)}/${expectedBoxArea}, islands=${JSON.stringify(islandCounts)}, areaRatio=${(maxArea / minArea).toFixed(1)}x`,
           );
 
           statusEl.textContent = failures === 0 ? 'ALL CHECKS PASSED' : `${failures} FAILED`;

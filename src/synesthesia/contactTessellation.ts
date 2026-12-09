@@ -2,7 +2,8 @@ import { seededRand } from './filamentText';
 
 export type Pt = [number, number];
 
-export type IslandId = 'name' | 'email' | 'message' | 'send' | 'close';
+export type IslandId = 'frame' | 'name' | 'email' | 'message' | 'send' | 'close';
+export type InteractiveIslandId = Exclude<IslandId, 'frame'>;
 
 export interface TessTriangle {
   a: Pt;
@@ -27,7 +28,7 @@ export interface TessTriangle {
   launchSpin: number;
   /** Initial scale multiplier */
   launchScale: number;
-  /** Normalized stagger offset 0..0.24 */
+  /** Normalized stagger offset 0..0.26 */
   stagger: number;
   /** Phase seed for keystroke / hover crystalline micro-response */
   ripplePhase: number;
@@ -44,7 +45,7 @@ export interface TessellationMesh {
   width: number;
   height: number;
   triangles: TessTriangle[];
-  bounds: Record<IslandId, IslandBounds>;
+  bounds: Record<InteractiveIslandId, IslandBounds>;
 }
 
 function triArea(a: Pt, b: Pt, c: Pt): number {
@@ -55,404 +56,416 @@ function triCentroid(a: Pt, b: Pt, c: Pt): Pt {
   return [(a[0] + b[0] + c[0]) / 3, (a[1] + b[1] + c[1]) / 3];
 }
 
-interface RawShardTri {
+interface RawTri {
   a: Pt;
   b: Pt;
   c: Pt;
   island: IslandId;
   accent?: boolean;
+  /** Optional rim bevel bias (-1 shadow lip, +1 lit lip) */
+  rimBias?: number;
 }
 
 /**
- * Builds a freestanding, boldly faceted asymmetric multi-scale triangulated island
- * (water-tight inside the island, with sharp triangular prows, dorsal/ventral crests,
- * and zero straight rectangular borders).
+ * Water-tight 20-triangle origami `×` close button inlay inside exact quad `(tl, tr, br, bl)`.
+ * Uses only `(tl, tr, br, bl)` on its outer perimeter so it plugs into the master grid
+ * with zero cracks and zero T-junctions.
  */
-function buildTriangulatedIsland(
-  island: IslandId,
-  colX: number[],
-  rowY: number[],
-  prowLeft: number,
-  prowRight: number,
-  edgeJaggedY: number,
-  edgeJaggedX: number,
-  crestBias: number,
-  splitPass0Prob: number,
-  splitPass1Prob: number,
-  rand: () => number,
-): RawShardTri[] {
-  const cols = colX.length - 1;
-  const rows = rowY.length - 1;
-  const minStepX = Math.min(...colX.slice(1).map((v, i) => v - colX[i]));
-  const minStepY = Math.min(...rowY.slice(1).map((v, i) => v - rowY[i]));
-  const intJitterX = minStepX * 0.30;
-  const intJitterY = minStepY * 0.28;
+function buildWatertightCloseCell(tl: Pt, tr: Pt, br: Pt, bl: Pt): RawTri[] {
+  const cx = (tl[0] + tr[0] + br[0] + bl[0]) * 0.25;
+  const cy = (tl[1] + tr[1] + br[1] + bl[1]) * 0.25;
+  const cellW = Math.min(tr[0] - tl[0], br[0] - bl[0]);
+  const cellH = Math.min(bl[1] - tl[1], br[1] - tr[1]);
+  const half = Math.min(cellW, cellH) * 0.275;
+  const pinch = half * 0.31;
 
-  const grid: Pt[][] = [];
-  for (let r = 0; r <= rows; r++) {
+  const iTL: Pt = [cx - half, cy - half];
+  const iTR: Pt = [cx + half, cy - half];
+  const iBR: Pt = [cx + half, cy + half];
+  const iBL: Pt = [cx - half, cy + half];
+
+  const cPt: Pt = [cx, cy];
+  const nPt: Pt = [cx, cy - pinch];
+  const ePt: Pt = [cx + pinch, cy];
+  const sPt: Pt = [cx, cy + pinch];
+  const wPt: Pt = [cx - pinch, cy];
+
+  return [
+    // Outer recessed collar around the `×` (8 triangles)
+    { a: tl, b: tr, c: iTR, island: 'close', accent: false },
+    { a: tl, b: iTR, c: iTL, island: 'close', accent: false },
+    { a: tr, b: br, c: iBR, island: 'close', accent: false },
+    { a: tr, b: iBR, c: iTR, island: 'close', accent: false },
+    { a: br, b: bl, c: iBL, island: 'close', accent: false },
+    { a: br, b: iBL, c: iBR, island: 'close', accent: false },
+    { a: bl, b: tl, c: iTL, island: 'close', accent: false },
+    { a: bl, b: iTL, c: iBL, island: 'close', accent: false },
+    // Inner dark wedges between the 4 `×` arms (4 triangles)
+    { a: iTL, b: iTR, c: nPt, island: 'close', accent: false },
+    { a: iTR, b: iBR, c: ePt, island: 'close', accent: false },
+    { a: iBR, b: iBL, c: sPt, island: 'close', accent: false },
+    { a: iBL, b: iTL, c: wPt, island: 'close', accent: false },
+    // 4 crisp dual-facet origami `×` blades (8 triangles)
+    { a: iTL, b: nPt, c: cPt, island: 'close', accent: true },
+    { a: iTL, b: cPt, c: wPt, island: 'close', accent: true },
+    { a: iTR, b: ePt, c: cPt, island: 'close', accent: true },
+    { a: iTR, b: cPt, c: nPt, island: 'close', accent: true },
+    { a: iBR, b: sPt, c: cPt, island: 'close', accent: true },
+    { a: iBR, b: cPt, c: ePt, island: 'close', accent: true },
+    { a: iBL, b: wPt, c: cPt, island: 'close', accent: true },
+    { a: iBL, b: cPt, c: sPt, island: 'close', accent: true },
+  ];
+}
+
+/**
+ * Water-tight 12-triangle directional arrow inlay cell at the right end of `send`,
+ * matching the 6 boundary vertices `(tl, tr, rm, br, bl, lm)` on the master grid.
+ */
+function buildWatertightSendArrowCell(
+  tl: Pt,
+  tr: Pt,
+  rm: Pt,
+  br: Pt,
+  bl: Pt,
+  lm: Pt,
+): RawTri[] {
+  const cx = (tl[0] + tr[0]) * 0.5;
+  const cy = (lm[1] + rm[1]) * 0.5;
+  const spanX = tr[0] - tl[0];
+  const aTop: Pt = [cx - spanX * 0.21, cy - 5.6];
+  const aNotch: Pt = [cx - spanX * 0.06, cy];
+  const aBot: Pt = [cx - spanX * 0.21, cy + 5.6];
+  const aTip: Pt = [cx + spanX * 0.25, cy];
+
+  return [
+    // Upper terracotta surround (5 triangles)
+    { a: lm, b: tl, c: aTop, island: 'send', accent: false },
+    { a: tl, b: tr, c: aTop, island: 'send', accent: false },
+    { a: tr, b: rm, c: aTip, island: 'send', accent: false },
+    { a: tr, b: aTip, c: aTop, island: 'send', accent: false },
+    { a: lm, b: aTop, c: aNotch, island: 'send', accent: false },
+    // Upper & lower bright ivory directional arrow prism (2 triangles)
+    { a: aTop, b: aTip, c: aNotch, island: 'send', accent: true },
+    { a: aNotch, b: aTip, c: aBot, island: 'send', accent: true },
+    // Lower terracotta surround (5 triangles)
+    { a: lm, b: aNotch, c: aBot, island: 'send', accent: false },
+    { a: lm, b: aBot, c: bl, island: 'send', accent: false },
+    { a: bl, b: aBot, c: br, island: 'send', accent: false },
+    { a: br, b: aBot, c: aTip, island: 'send', accent: false },
+    { a: rm, b: br, c: aTip, island: 'send', accent: false },
+  ];
+}
+
+/**
+ * Constructs ONE single cohesive, water-tight rectangular contact form box `[0, width] x [0, height]`
+ * where every structural element—outer chassis, field mullions/dividers, recessed `name`/`email`/`message`
+ * wells, `close` `×` inlay, and `send` button + arrow inlay—is built purely from multi-sized triangles.
+ */
+export function buildContactTessellation(width: number, height: number, seed = 0x51a9d3): TessellationMesh {
+  const rand = seededRand(seed);
+
+  const padX = Math.round(Math.max(16, width * 0.048));
+  const closeSize = 22;
+  const innerRight = width - padX;
+  const closeLeft = innerRight - closeSize;
+  const sendLeft = Math.round(width * 0.53);
+
+  // 9 vertical grid lines (c = 0..8)
+  const colX = [
+    0,
+    padX,
+    Math.round(padX + (sendLeft - padX) * 0.32),
+    Math.round(padX + (sendLeft - padX) * 0.67),
+    sendLeft,
+    Math.round(sendLeft + (closeLeft - sendLeft) * 0.52),
+    closeLeft,
+    innerRight,
+    width,
+  ];
+
+  // Proportional vertical architecture (18 horizontal grid lines, r = 0..17)
+  const sy = height / 408;
+  const closeTop = Math.round(10 * sy);
+  const closeBot = closeTop + closeSize;
+  const nameTop = Math.max(closeBot + 9, Math.round(42 * sy));
+  const nameBot = Math.round(84 * sy);
+  const emailTop = Math.round(98 * sy);
+  const emailBot = Math.round(140 * sy);
+  const msgTop = Math.round(154 * sy);
+  const msgBot = Math.round(328 * sy);
+  const sendTop = Math.round(344 * sy);
+  const sendBot = Math.round(390 * sy);
+
+  const rowY = [
+    0,
+    closeTop,
+    closeBot,
+    nameTop,
+    Math.round((nameTop + nameBot) * 0.5),
+    nameBot,
+    emailTop,
+    Math.round((emailTop + emailBot) * 0.5),
+    emailBot,
+    msgTop,
+    Math.round(msgTop + (msgBot - msgTop) * 0.24),
+    Math.round(msgTop + (msgBot - msgTop) * 0.50),
+    Math.round(msgTop + (msgBot - msgTop) * 0.76),
+    msgBot,
+    sendTop,
+    Math.round((sendTop + sendBot) * 0.5),
+    sendBot,
+    height,
+  ];
+
+  const R = rowY.length - 1; // 17
+  const C = colX.length - 1; // 8
+
+  // Build master conforming vertex grid V[r][c], locking ONLY structural straight edges
+  // so outer box edges and internal form wells are razor-crisp while triangle sizes & angles vary wildly!
+  const V: Pt[][] = [];
+  for (let r = 0; r <= R; r++) {
     const rowPts: Pt[] = [];
-    const vNorm = r / rows;
-    // Asymmetric crystal flank profile: skew peak away from 0.5 on multi-row islands
-    // so multi-row vessels (`message`) have bold diagonal triangular flanks instead of vertical sides!
-    const leftPeakV = rows >= 3 ? 0.34 : 0.50;
-    const rightPeakV = rows >= 3 ? 0.66 : 0.50;
-    const leftOut = Math.max(0, 1 - Math.abs(vNorm - leftPeakV) / Math.max(leftPeakV, 1 - leftPeakV));
-    const rightOut = Math.max(0, 1 - Math.abs(vNorm - rightPeakV) / Math.max(rightPeakV, 1 - rightPeakV));
-    for (let c = 0; c <= cols; c++) {
-      const uNorm = c / cols;
+    for (let c = 0; c <= C; c++) {
+      const onOuterX = c === 0 || c === C;
+      const onOuterY = r === 0 || r === R;
+
+      const onWellLeft = c === 1 && ((r >= 3 && r <= 5) || (r >= 6 && r <= 8) || (r >= 9 && r <= 13));
+      const onWellRight = c === 7 && (
+        (r >= 1 && r <= 2)
+        || (r >= 3 && r <= 5)
+        || (r >= 6 && r <= 8)
+        || (r >= 9 && r <= 13)
+        || (r >= 14 && r <= 16)
+      );
+      const onSendLeft = c === 4 && (r >= 14 && r <= 16);
+      const onCloseOrArrowLeft = c === 6 && ((r >= 1 && r <= 2) || (r >= 14 && r <= 16));
+      const lockX = onOuterX || onWellLeft || onWellRight || onSendLeft || onCloseOrArrowLeft;
+
+      const onCloseHoriz = (r === 1 || r === 2) && (c >= 6 && c <= 7);
+      const onNameHoriz = (r === 3 || r === 5) && (c >= 1 && c <= 7);
+      const onEmailHoriz = (r === 6 || r === 8) && (c >= 1 && c <= 7);
+      const onMsgHoriz = (r === 9 || r === 13) && (c >= 1 && c <= 7);
+      const onSendHoriz = (r === 14 || r === 16) && (c >= 4 && c <= 7);
+      const onArrowMidY = r === 15 && (c === 6 || c === 7);
+      const lockY = onOuterY || onCloseHoriz || onNameHoriz || onEmailHoriz || onMsgHoriz || onSendHoriz || onArrowMidY;
+
       let x = colX[c];
       let y = rowY[r];
-      const onLeft = c === 0;
-      const onRight = c === cols;
-      const onTop = r === 0;
-      const onBottom = r === rows;
 
-      if (onLeft) {
-        const staggerJag = rows >= 3 ? (r % 2 === 1 ? -5.5 : 4.5) : 0;
-        x -= leftOut * prowLeft - (1 - leftOut) * (prowLeft * 0.56) + staggerJag + (rand() - 0.5) * edgeJaggedX;
-      } else if (onRight) {
-        const staggerJag = rows >= 3 ? (r % 2 === 0 ? 5.5 : -4.5) : 0;
-        x += rightOut * prowRight - (1 - rightOut) * (prowRight * 0.54) + staggerJag + (rand() - 0.5) * edgeJaggedX;
-      } else {
-        x += (rand() - 0.5) * 2 * intJitterX;
+      if (!lockX) {
+        const spanL = colX[c] - colX[c - 1];
+        const spanR = colX[c + 1] - colX[c];
+        const maxDx = Math.min(spanL, spanR) * 0.34;
+        x += (rand() - 0.5) * 2 * maxDx;
       }
-
-      // Macro asymmetric dorsal/ventral ridge so no island ever reads as a horizontal bar
-      const ridgeArch = Math.sin(uNorm * Math.PI) * (1 + 0.45 * Math.cos((uNorm - crestBias) * Math.PI * 2));
-
-      if (onTop) {
-        const tooth = (c % 2 === 1 ? -1 : 0.72) * edgeJaggedY;
-        const cornerChamfer = (onLeft || onRight) ? edgeJaggedY * 0.85 : 0;
-        y += tooth - ridgeArch * edgeJaggedY * 0.65 + cornerChamfer + (rand() - 0.5) * edgeJaggedY * 0.65;
-      } else if (onBottom) {
-        const tooth = (c % 2 === 0 ? 1 : -0.68) * edgeJaggedY;
-        const cornerChamfer = (onLeft || onRight) ? -edgeJaggedY * 0.85 : 0;
-        y += tooth + ridgeArch * edgeJaggedY * 0.60 + cornerChamfer + (rand() - 0.5) * edgeJaggedY * 0.65;
-      } else {
-        y += (rand() - 0.5) * 2 * intJitterY;
+      if (!lockY) {
+        const spanU = rowY[r] - rowY[r - 1];
+        const spanD = rowY[r + 1] - rowY[r];
+        const maxDy = Math.min(spanU, spanD) * 0.34;
+        y += (rand() - 0.5) * 2 * maxDy;
       }
 
       rowPts.push([x, y]);
     }
-    grid.push(rowPts);
+    V.push(rowPts);
   }
 
-  let tris: RawShardTri[] = [];
-  for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      const p00 = grid[r][c];
-      const p10 = grid[r][c + 1];
-      const p01 = grid[r + 1][c];
-      const p11 = grid[r + 1][c + 1];
-      if ((r + c + (rand() > 0.5 ? 1 : 0)) % 2 === 0) {
-        tris.push({ a: p00, b: p10, c: p11, island }, { a: p00, b: p11, c: p01, island });
+  const cellIsland = (r: number, c: number): IslandId => {
+    if (r === 1 && c === 6) return 'close';
+    if (r >= 3 && r <= 4 && c >= 1 && c <= 6) return 'name';
+    if (r >= 6 && r <= 7 && c >= 1 && c <= 6) return 'email';
+    if (r >= 9 && r <= 12 && c >= 1 && c <= 6) return 'message';
+    if (r >= 14 && r <= 15 && c >= 4 && c <= 6) return 'send';
+    return 'frame';
+  };
+
+  // Macro 2x2 merged blocks (omitting interior center vertex for dramatic large sweeping plates!)
+  // Every macro block is chosen strictly inside a single island so boundaries remain razor-sharp.
+  const macroBlocks: Array<{ r0: number; c0: number; island: IslandId }> = [
+    { r0: 9, c0: 2, island: 'message' },
+    { r0: 11, c0: 4, island: 'message' },
+    { r0: 14, c0: 1, island: 'frame' },
+  ];
+
+  const consumed = new Set<string>();
+  let rawTris: RawTri[] = [];
+
+  for (const mb of macroBlocks) {
+    const { r0, c0, island } = mb;
+    for (let dr = 0; dr < 2; dr++) {
+      for (let dc = 0; dc < 2; dc++) {
+        consumed.add(`${r0 + dr},${c0 + dc}`);
+      }
+    }
+    const p00 = V[r0][c0];
+    const p10 = V[r0][c0 + 1];
+    const p20 = V[r0][c0 + 2];
+    const p21 = V[r0 + 1][c0 + 2];
+    const p22 = V[r0 + 2][c0 + 2];
+    const p12 = V[r0 + 2][c0 + 1];
+    const p02 = V[r0 + 2][c0];
+    const p01 = V[r0 + 1][c0];
+
+    // 6-triangle water-tight 8-gon triangulation with two giant cross-block plates
+    // and zero collinear boundary triples!
+    rawTris.push(
+      { a: p00, b: p10, c: p22, island, rimBias: r0 === 9 ? -0.5 : 0 },
+      { a: p10, b: p21, c: p22, island },
+      { a: p10, b: p20, c: p21, island, rimBias: r0 === 9 ? -0.4 : 0 },
+      { a: p00, b: p22, c: p12, island, rimBias: r0 + 2 === 13 ? 0.45 : 0 },
+      { a: p00, b: p12, c: p01, island },
+      { a: p01, b: p12, c: p02, island, rimBias: r0 + 2 === 13 ? 0.4 : 0 },
+    );
+  }
+
+  for (let r = 0; r < R; r++) {
+    for (let c = 0; c < C; c++) {
+      if (consumed.has(`${r},${c}`)) continue;
+
+      // Special water-tight geometric `×` close inlay cell
+      if (r === 1 && c === 6) {
+        rawTris.push(...buildWatertightCloseCell(V[1][6], V[1][7], V[2][7], V[2][6]));
+        continue;
+      }
+
+      // Special water-tight 2-row directional arrow inlay cell at right end of `send`
+      if (r === 14 && c === 6) {
+        consumed.add('15,6');
+        rawTris.push(
+          ...buildWatertightSendArrowCell(V[14][6], V[14][7], V[15][7], V[16][7], V[16][6], V[15][6]),
+        );
+        continue;
+      }
+
+      const island = cellIsland(r, c);
+      const p00 = V[r][c];
+      const p10 = V[r][c + 1];
+      const p01 = V[r + 1][c];
+      const p11 = V[r + 1][c + 1];
+
+      // Subtle architectural recess bevel: top row of an input well catches slight inner shadow,
+      // bottom row catches a faint upward bounce lip
+      const isWellTop = (island === 'name' && r === 3) || (island === 'email' && r === 6) || (island === 'message' && r === 9);
+      const isWellBot = (island === 'name' && r === 4) || (island === 'email' && r === 7) || (island === 'message' && r === 12);
+      const topBias = isWellTop ? -0.55 : 0;
+      const botBias = isWellBot ? 0.55 : 0;
+
+      if (rand() < 0.5) {
+        rawTris.push(
+          { a: p00, b: p10, c: p11, island, rimBias: topBias },
+          { a: p00, b: p11, c: p01, island, rimBias: botBias },
+        );
       } else {
-        tris.push({ a: p00, b: p10, c: p01, island }, { a: p10, b: p11, c: p01, island });
+        rawTris.push(
+          { a: p00, b: p10, c: p01, island, rimBias: topBias },
+          { a: p10, b: p11, c: p01, island, rimBias: botBias },
+        );
       }
     }
   }
 
-  // Conformal 1-to-3 interior subdivisions preserve outer edges 100% water-tight
-  // while pairing broad unsplit plates directly against tight crystal splinters!
-  const subdivide = (list: RawShardTri[], prob: number, minArea: number): RawShardTri[] => {
-    const next: RawShardTri[] = [];
-    for (const item of list) {
-      const area = triArea(item.a, item.b, item.c);
-      // Leave ~42% of the biggest broad triangles unsplit for dramatic scale contrast
-      if (area > 2200 && rand() < 0.44) {
-        next.push(item);
+  // Focal crystalline clusters for dramatic 1-to-3 multi-scale triangle subdivision
+  // (preserves every shared edge 100% water-tight while creating dense crystal splinters
+  // right alongside sweeping broad architectural plates!)
+  const focalClusters: Pt[] = [
+    [width * 0.90, height * 0.08],
+    [width * 0.10, height * 0.34],
+    [width * 0.88, height * 0.78],
+    [width * 0.14, height * 0.92],
+    [width * 0.66, height * 0.90],
+  ];
+
+  const subdividePass = (list: RawTri[], minArea: number, baseProb: number): RawTri[] => {
+    const out: RawTri[] = [];
+    for (const tri of list) {
+      if (tri.island === 'close' || tri.accent) {
+        out.push(tri);
         continue;
       }
+      const area = triArea(tri.a, tri.b, tri.c);
+      // Preserve ~55% of the sweeping giant plates so scale contrast exceeds 80x-200x!
+      if (area > 2300 && rand() < 0.58) {
+        out.push(tri);
+        continue;
+      }
+      const cent = triCentroid(tri.a, tri.b, tri.c);
+      let nearCluster = 0;
+      for (const fc of focalClusters) {
+        const dist = Math.hypot(cent[0] - fc[0], cent[1] - fc[1]);
+        nearCluster = Math.max(nearCluster, Math.max(0, 1 - dist / 115));
+      }
+      const prob = baseProb + nearCluster * 0.46;
       if (area > minArea && rand() < prob) {
-        const wA = 0.20 + rand() * 0.36;
-        const wB = 0.20 + rand() * 0.36;
+        const wA = 0.21 + rand() * 0.35;
+        const wB = 0.21 + rand() * 0.35;
         const wC = Math.max(0.16, 1 - wA - wB);
         const s = wA + wB + wC;
         const p: Pt = [
-          (item.a[0] * wA + item.b[0] * wB + item.c[0] * wC) / s,
-          (item.a[1] * wA + item.b[1] * wB + item.c[1] * wC) / s,
+          (tri.a[0] * wA + tri.b[0] * wB + tri.c[0] * wC) / s,
+          (tri.a[1] * wA + tri.b[1] * wB + tri.c[1] * wC) / s,
         ];
-        next.push(
-          { a: item.a, b: item.b, c: p, island },
-          { a: item.b, b: item.c, c: p, island },
-          { a: item.c, b: item.a, c: p, island },
+        out.push(
+          { a: tri.a, b: tri.b, c: p, island: tri.island, rimBias: tri.rimBias },
+          { a: tri.b, b: tri.c, c: p, island: tri.island, rimBias: tri.rimBias },
+          { a: tri.c, b: tri.a, c: p, island: tri.island, rimBias: tri.rimBias },
         );
       } else {
-        next.push(item);
+        out.push(tri);
       }
     }
-    return next;
+    return out;
   };
 
-  tris = subdivide(tris, splitPass0Prob, 420);
-  if (splitPass1Prob > 0) {
-    tris = subdivide(tris, splitPass1Prob, 290);
-  }
-  return tris;
-}
+  rawTris = subdividePass(rawTris, 440, 0.22);
+  rawTris = subdividePass(rawTris, 320, 0.14);
 
-/**
- * Builds the freestanding 8-triangle origami fractured-cross (`×`) close star—
- * zero font glyphs, 100% pure triangles!
- */
-function buildCloseStar(cx: number, cy: number, outerR: number, rand: () => number): RawShardTri[] {
-  const tris: RawShardTri[] = [];
-  const angles = [
-    Math.PI * 0.25,
-    Math.PI * 0.75,
-    Math.PI * 1.25,
-    Math.PI * 1.75,
-  ];
-  for (let i = 0; i < 4; i++) {
-    const ang = angles[i] + (rand() - 0.5) * 0.08;
-    const perp = ang + Math.PI * 0.5;
-    const innerDist = 2.4;
-    const tipDist = outerR * (0.92 + rand() * 0.18);
-    const shoulderDist = outerR * 0.42;
-    const halfWidth = outerR * 0.24;
-
-    const root: Pt = [cx + Math.cos(ang) * innerDist, cy + Math.sin(ang) * innerDist];
-    const tip: Pt = [cx + Math.cos(ang) * tipDist, cy + Math.sin(ang) * tipDist];
-    const leftFlank: Pt = [
-      cx + Math.cos(ang) * shoulderDist + Math.cos(perp) * halfWidth,
-      cy + Math.sin(ang) * shoulderDist + Math.sin(perp) * halfWidth,
-    ];
-    const rightFlank: Pt = [
-      cx + Math.cos(ang) * shoulderDist - Math.cos(perp) * halfWidth,
-      cy + Math.sin(ang) * shoulderDist - Math.sin(perp) * halfWidth,
-    ];
-
-    tris.push(
-      { a: root, b: leftFlank, c: tip, island: 'close', accent: true },
-      { a: root, b: tip, c: rightFlank, island: 'close', accent: false },
-    );
-  }
-  return tris;
-}
-
-/**
- * Builds the freestanding swept swallowtail delta-wing `send` polyhedron out of warm
- * terracotta/ochre triangles tapering to an eastern dart apex—zero rectangular boxes!
- */
-function buildSendWing(
-  x0: number,
-  x1: number,
-  y0: number,
-  y1: number,
-  rand: () => number,
-): RawShardTri[] {
-  const w = x1 - x0;
-  const h = y1 - y0;
-  const midY = y0 + h * 0.50;
-
-  // Swallowtail western fins + faceted dorsal/ventral fuselage tapering to a sharp eastern delta apex
-  const tailTopTip: Pt = [x0 - w * 0.02, y0 + h * 0.04];
-  const tailNotch: Pt = [x0 + w * 0.11, midY + (rand() - 0.5) * 3];
-  const tailBotTip: Pt = [x0 + w * 0.01, y0 + h * 0.96];
-
-  const top1: Pt = [x0 + w * 0.25, y0 - h * 0.04];
-  const top2: Pt = [x0 + w * 0.54, y0 + h * 0.05];
-  const top3: Pt = [x0 + w * 0.80, y0 + h * 0.17];
-
-  const mid1: Pt = [x0 + w * 0.30, midY - h * 0.06];
-  const mid2: Pt = [x0 + w * 0.57, midY + h * 0.05];
-  const mid3: Pt = [x0 + w * 0.77, midY - h * 0.02];
-
-  const bot1: Pt = [x0 + w * 0.27, y0 + h * 1.03];
-  const bot2: Pt = [x0 + w * 0.55, y0 + h * 0.94];
-  const bot3: Pt = [x0 + w * 0.80, y0 + h * 0.83];
-
-  const noseApex: Pt = [x1 + w * 0.04, midY];
-
-  let tris: RawShardTri[] = [
-    // Swallowtail fins
-    { a: tailTopTip, b: top1, c: tailNotch, island: 'send' },
-    { a: top1, b: mid1, c: tailNotch, island: 'send' },
-    { a: tailNotch, b: mid1, c: bot1, island: 'send' },
-    { a: tailNotch, b: bot1, c: tailBotTip, island: 'send' },
-    // Mid wing fuselage
-    { a: top1, b: top2, c: mid1, island: 'send' },
-    { a: top2, b: mid2, c: mid1, island: 'send' },
-    { a: mid1, b: mid2, c: bot1, island: 'send' },
-    { a: mid2, b: bot2, c: bot1, island: 'send' },
-    // Forward wing taper
-    { a: top2, b: top3, c: mid2, island: 'send' },
-    { a: top3, b: mid3, c: mid2, island: 'send' },
-    { a: mid2, b: mid3, c: bot2, island: 'send' },
-    { a: mid3, b: bot3, c: bot2, island: 'send' },
-    // Eastern delta nose cone
-    { a: top3, b: noseApex, c: mid3, island: 'send' },
-    { a: mid3, b: noseApex, c: bot3, island: 'send' },
-  ];
-
-  // Subdivide select wing plates for crisp multi-scale crystalline facets
-  const next: RawShardTri[] = [];
-  for (const item of tris) {
-    const area = triArea(item.a, item.b, item.c);
-    if (area > 420 && rand() < 0.58) {
-      const wA = 0.22 + rand() * 0.34;
-      const wB = 0.22 + rand() * 0.34;
-      const wC = Math.max(0.18, 1 - wA - wB);
-      const s = wA + wB + wC;
-      const p: Pt = [
-        (item.a[0] * wA + item.b[0] * wB + item.c[0] * wC) / s,
-        (item.a[1] * wA + item.b[1] * wB + item.c[1] * wC) / s,
-      ];
-      next.push(
-        { a: item.a, b: item.b, c: p, island: 'send' },
-        { a: item.b, b: item.c, c: p, island: 'send' },
-        { a: item.c, b: item.a, c: p, island: 'send' },
-      );
-    } else {
-      next.push(item);
-    }
-  }
-  tris = next;
-
-  // Embedded 3-triangle bright ivory-gold directional dart prism near the nose
-  const gx = x0 + w * 0.835;
-  const gy = midY;
-  const dTop: Pt = [gx - 7.5, gy - 6.2];
-  const dMid: Pt = [gx - 3.6, gy];
-  const dBot: Pt = [gx - 7.5, gy + 6.2];
-  const dApex: Pt = [gx + 8.5, gy];
-  const dRidge: Pt = [gx - 1.0, gy - 2.3];
-
-  tris.push(
-    { a: dTop, b: dRidge, c: dMid, island: 'send', accent: true },
-    { a: dRidge, b: dApex, c: dMid, island: 'send', accent: true },
-    { a: dMid, b: dApex, c: dBot, island: 'send', accent: true },
-  );
-
-  return tris;
-}
-
-/**
- * Constructs the entire contact form SOLELY from 5 freestanding, non-rectangular
- * triangulated sculptures separated by open WebGPU negative-space rifts (zero
- * background card, zero CSS borders, zero rectangular boxes!).
- */
-export function buildContactTessellation(width: number, height: number, seed = 0x7c3a91): TessellationMesh {
-  const rand = seededRand(seed);
-
-  // 1. Freestanding `close` fractured-cross star (upper-right, separated across an open rift)
-  const closeCx = width * 0.935;
-  const closeCy = height * 0.088;
-  const closeR = Math.min(20, width * 0.050);
-  const closeTris = buildCloseStar(closeCx, closeCy, closeR, rand);
-
-  // 2. Freestanding `name` cantilevered crystal shard (top-left/center, open space before close star)
-  const nameTris = buildTriangulatedIsland(
-    'name',
-    [width * 0.13, width * 0.28, width * 0.48, width * 0.67, width * 0.81],
-    [height * 0.028, height * 0.092, height * 0.156],
-    22,
-    18,
-    5.4,
-    5,
-    0.34,
-    0.54,
-    0.20,
-    rand,
-  );
-
-  // --- Wide Open WebGPU Negative-Space Rift 1: y in [0.156 .. 0.246] * height (~39px nominal) ---
-
-  // 3. Freestanding `email` cantilevered crystal shard (juts further left & right than `name`)
-  const emailTris = buildTriangulatedIsland(
-    'email',
-    [width * 0.045, width * 0.21, width * 0.44, width * 0.67, width * 0.83, width * 0.945],
-    [height * 0.246, height * 0.310, height * 0.374],
-    20,
-    19,
-    5.6,
-    5,
-    0.66,
-    0.52,
-    0.20,
-    rand,
-  );
-
-  // --- Wide Open WebGPU Negative-Space Rift 2: y in [0.374 .. 0.462] * height (~38px nominal) ---
-
-  // 4. Freestanding `message` asymmetric multi-scale crystal vessel
-  const messageTris = buildTriangulatedIsland(
-    'message',
-    [width * 0.072, width * 0.23, width * 0.47, width * 0.74, width * 0.88, width * 0.955],
-    [height * 0.462, height * 0.560, height * 0.670, height * 0.768],
-    26,
-    22,
-    6.8,
-    6.0,
-    0.42,
-    0.56,
-    0.28,
-    rand,
-  );
-
-  // --- Wide Open WebGPU Negative-Space Rift 3: y in [0.768 .. 0.856] * height (~38px nominal) ---
-
-  // 5. Freestanding `send` swept swallowtail terracotta delta wing (lower-right; lower-left stays open space!)
-  const sendTris = buildSendWing(width * 0.44, width * 0.96, height * 0.856, height * 0.980, rand);
-
-  const allRaw: RawShardTri[] = [
-    ...nameTris,
-    ...emailTris,
-    ...messageTris,
-    ...sendTris,
-    ...closeTris,
-  ];
-
-  const islandBounds: Record<IslandId, IslandBounds> = {
+  const bounds: Record<InteractiveIslandId, IslandBounds> = {
     close: {
-      left: closeCx - closeR - 6,
-      top: closeCy - closeR - 6,
-      width: (closeR + 6) * 2,
-      height: (closeR + 6) * 2,
+      left: closeLeft,
+      top: closeTop,
+      width: closeSize,
+      height: closeSize,
     },
     name: {
-      left: width * 0.148,
-      top: height * 0.040,
-      width: width * 0.635,
-      height: height * 0.104,
+      left: padX,
+      top: nameTop,
+      width: innerRight - padX,
+      height: nameBot - nameTop,
     },
     email: {
-      left: width * 0.082,
-      top: height * 0.258,
-      width: width * 0.835,
-      height: height * 0.104,
+      left: padX,
+      top: emailTop,
+      width: innerRight - padX,
+      height: emailBot - emailTop,
     },
     message: {
-      left: width * 0.098,
-      top: height * 0.484,
-      width: width * 0.825,
-      height: height * 0.264,
+      left: padX,
+      top: msgTop,
+      width: innerRight - padX,
+      height: msgBot - msgTop,
     },
     send: {
-      left: width * 0.43,
-      top: height * 0.850,
-      width: width * 0.55,
-      height: height * 0.136,
+      left: sendLeft,
+      top: sendTop,
+      width: innerRight - sendLeft,
+      height: sendBot - sendTop,
     },
   };
 
-  const triangles: TessTriangle[] = allRaw.map((item, idx) => {
-    const { a, b, c, island, accent } = item;
+  const triangles: TessTriangle[] = rawTris.map((item, idx) => {
+    const { a, b, c, island, accent, rimBias = 0 } = item;
     const centroid = triCentroid(a, b, c);
     const area = triArea(a, b, c);
-    const [gx, gy] = centroid;
-    const nx = gx / width;
-    const ny = gy / height;
+    const nx = centroid[0] / width;
+    const ny = centroid[1] / height;
 
-    // Crisp 3D origami / mineral plane shading: dihedral parity fold + random normal tilt
-    // guarantees adjacent triangles never merge into a flat dark patch!
-    const keyLight = (1 - nx) * 0.50 + (1 - ny) * 0.50;
+    // Directional upper-left amethyst key light + lower-right warm bounce + dihedral parity contrast
+    const keyLight = (1 - nx) * 0.52 + (1 - ny) * 0.48;
     const rimWarm = nx * 0.55 + ny * 0.45;
-    const dihedralFold = ((idx % 3) - 1) * 0.24;
-    const facetTilt = (rand() - 0.5) * 0.92 + dihedralFold;
-    const shade = Math.max(0, Math.min(1, keyLight * 0.50 + 0.36 + facetTilt * 0.54));
-    // ~18% of facets catch a crisp specular ridge highlight
-    const glint = shade > 0.76 ? (shade - 0.76) * 1.45 : 0;
+    const dihedralFold = ((idx % 3) - 1) * 0.21;
+    const facetTilt = (rand() - 0.5) * 0.82 + dihedralFold + rimBias * 0.28;
+    const shade = Math.max(0, Math.min(1, keyLight * 0.50 + 0.36 + facetTilt * 0.50));
+    const glint = shade > 0.78 ? (shade - 0.78) * 1.35 : 0;
 
     let fillIdle: string;
     let fillActive: string;
@@ -460,60 +473,84 @@ export function buildContactTessellation(width: number, height: number, seed = 0
     let strokeIdle: string;
     let strokeActive: string;
 
-    if (island === 'send') {
+    if (island === 'frame') {
+      // Architectural cohesive chassis & mullions: visibly lighter faceted slate/amethyst
+      // so the 3 recessed input wells stand out unmistakably as crisp form boxes!
+      const warm = Math.round(rimWarm * shade * 12);
+      const r = Math.min(255, Math.round(30 + shade * 42 + glint * 28 + warm));
+      const g = Math.min(255, Math.round(28 + shade * 38 + glint * 24));
+      const bl = Math.min(255, Math.round(48 + shade * 58 + glint * 34));
+      fillIdle = `rgba(${r},${g},${bl},0.94)`;
+      fillActive = fillIdle;
+      fillSent = `rgba(${Math.round(22 + shade * 28)},${Math.round(44 + shade * 46)},${Math.round(42 + shade * 42)},0.94)`;
+      strokeIdle = 'rgba(218,206,255,0.30)';
+      strokeActive = strokeIdle;
+    } else if (island === 'send') {
       if (accent) {
-        const v = Math.round(236 + shade * 18);
-        fillIdle = `rgba(${v},${Math.round(v - 16)},${Math.round(v - 42)},0.97)`;
-        fillActive = 'rgba(255,252,244,0.99)';
+        const v = Math.round(238 + shade * 16);
+        fillIdle = `rgba(${v},${Math.round(v - 14)},${Math.round(v - 38)},0.98)`;
+        fillActive = 'rgba(255,253,246,1)';
         fillSent = 'rgba(228,255,244,0.98)';
         strokeIdle = 'rgba(255,246,232,0.65)';
-        strokeActive = 'rgba(255,255,255,0.88)';
+        strokeActive = 'rgba(255,255,255,0.9)';
       } else {
-        const r = Math.round(142 + shade * 92 + glint * 24);
-        const g = Math.round(52 + shade * 74 + glint * 22 + (rand() - 0.5) * 16);
-        const bl = Math.round(42 + shade * 34 + glint * 14);
-        fillIdle = `rgba(${Math.min(255, r)},${Math.min(255, g)},${Math.min(255, bl)},0.94)`;
-        fillActive = `rgba(${Math.min(255, r + 24)},${Math.min(255, g + 26)},${Math.min(255, bl + 18)},0.97)`;
-        fillSent = `rgba(${Math.round(32 + shade * 42)},${Math.round(144 + shade * 68)},${Math.round(110 + shade * 48)},0.95)`;
-        strokeIdle = 'rgba(255,216,188,0.42)';
-        strokeActive = 'rgba(255,240,220,0.68)';
+        const r = Math.min(255, Math.round(146 + shade * 86 + glint * 22));
+        const g = Math.min(255, Math.round(54 + shade * 70 + glint * 20 + (rand() - 0.5) * 14));
+        const bl = Math.min(255, Math.round(42 + shade * 32 + glint * 12));
+        fillIdle = `rgba(${r},${g},${bl},0.96)`;
+        fillActive = `rgba(${Math.min(255, r + 24)},${Math.min(255, g + 26)},${Math.min(255, bl + 18)},0.98)`;
+        fillSent = `rgba(${Math.round(32 + shade * 42)},${Math.round(146 + shade * 68)},${Math.round(110 + shade * 48)},0.96)`;
+        strokeIdle = 'rgba(255,216,188,0.40)';
+        strokeActive = 'rgba(255,242,222,0.68)';
       }
     } else if (island === 'close') {
-      const r = Math.round((accent ? 76 : 36) + shade * 48);
-      const g = Math.round((accent ? 58 : 30) + shade * 38);
-      const bl = Math.round((accent ? 110 : 58) + shade * 56);
-      fillIdle = `rgba(${r},${g},${bl},0.95)`;
-      fillActive = `rgba(${Math.min(255, r + 118)},${Math.min(255, g + 38)},${Math.max(50, bl - 10)},0.97)`;
-      fillSent = fillIdle;
-      strokeIdle = 'rgba(228,210,255,0.48)';
-      strokeActive = 'rgba(255,218,200,0.78)';
+      if (accent) {
+        // The 8 crisp `×` blades
+        const r = Math.round(184 + shade * 52);
+        const g = Math.round(172 + shade * 48);
+        const bl = Math.round(218 + shade * 34);
+        fillIdle = `rgba(${r},${g},${bl},0.96)`;
+        fillActive = 'rgba(255,232,216,0.99)';
+        fillSent = fillIdle;
+        strokeIdle = 'rgba(238,228,255,0.55)';
+        strokeActive = 'rgba(255,245,236,0.85)';
+      } else {
+        // Recessed close button tile surround
+        const r = Math.round(18 + shade * 20);
+        const g = Math.round(16 + shade * 18);
+        const bl = Math.round(30 + shade * 30);
+        fillIdle = `rgba(${r},${g},${bl},0.95)`;
+        fillActive = `rgba(${Math.round(88 + shade * 42)},${Math.round(38 + shade * 24)},${Math.round(44 + shade * 24)},0.97)`;
+        fillSent = fillIdle;
+        strokeIdle = 'rgba(196,182,238,0.26)';
+        strokeActive = 'rgba(255,198,176,0.58)';
+      }
     } else {
-      // `name`, `email`, and `message` crystal shards: dramatic 3D mineral obsidian / indigo / amethyst / rose-rim planes
-      // spanning luminance ~13..82 so every single triangle facet pops visually while white text stays crisp!
-      const islandHue = island === 'name' ? -4 : (island === 'email' ? 4 : 0);
-      const warmBounce = Math.round(rimWarm * shade * 12);
-      const r = Math.min(255, Math.round(13 + shade * 44 + glint * 34 + warmBounce + islandHue));
-      const g = Math.min(255, Math.round(13 + shade * 40 + glint * 30 + (island === 'name' ? 3 : 0)));
-      const bl = Math.min(255, Math.round(23 + shade * 64 + glint * 42 + Math.abs(islandHue)));
-      fillIdle = `rgba(${r},${g},${bl},0.91)`;
+      // Recessed `name`, `email`, and `message` input wells:
+      // Clearly recessed deeper than the `frame` chassis (10..34 vs 30..86), yet distinctly
+      // faceted triangle-by-triangle so each input box itself is visibly built of triangles!
+      const r = Math.round(10 + shade * 20 + glint * 12);
+      const g = Math.round(10 + shade * 19 + glint * 11);
+      const bl = Math.round(18 + shade * 32 + glint * 18);
+      fillIdle = `rgba(${r},${g},${bl},0.94)`;
 
-      // Focused / hovered crystal state illuminates the island's triangles into vibrant mineral glacier-teal & amethyst
-      const ar = Math.min(255, Math.round(18 + shade * 40 + glint * 28));
-      const ag = Math.min(255, Math.round(36 + shade * 62 + glint * 34));
-      const ab = Math.min(255, Math.round(54 + shade * 78 + glint * 36));
-      fillActive = `rgba(${ar},${ag},${ab},0.95)`;
+      // Hover / focus illuminates ONLY this input well's triangles into mineral glacier-teal
+      const ar = Math.round(15 + shade * 28 + glint * 16);
+      const ag = Math.round(30 + shade * 48 + glint * 22);
+      const ab = Math.round(46 + shade * 64 + glint * 26);
+      fillActive = `rgba(${ar},${ag},${ab},0.96)`;
 
-      const sr = Math.round(14 + shade * 28);
-      const sg = Math.round(42 + shade * 56);
-      const sb = Math.round(38 + shade * 46);
-      fillSent = `rgba(${sr},${sg},${sb},0.94)`;
+      const sr = Math.round(12 + shade * 22);
+      const sg = Math.round(34 + shade * 44);
+      const sb = Math.round(32 + shade * 38);
+      fillSent = `rgba(${sr},${sg},${sb},0.95)`;
 
-      strokeIdle = 'rgba(212,198,252,0.34)';
-      strokeActive = 'rgba(144,234,238,0.62)';
+      strokeIdle = 'rgba(192,180,238,0.23)';
+      strokeActive = 'rgba(138,230,236,0.54)';
     }
 
     const launchAngle = idx * 2.39996323 + (rand() - 0.5) * 0.28;
-    const sizeNorm = Math.min(1, Math.sqrt(area) / 70);
+    const sizeNorm = Math.min(1, Math.sqrt(area) / 68);
 
     return {
       a,
@@ -540,6 +577,6 @@ export function buildContactTessellation(width: number, height: number, seed = 0
     width,
     height,
     triangles,
-    bounds: islandBounds,
+    bounds,
   };
 }

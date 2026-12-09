@@ -248,8 +248,8 @@
 .tess-send-hit {
   display: flex;
   align-items: center;
-  justify-content: flex-start;
-  padding-left: 21%;
+  justify-content: center;
+  padding-right: 22px;
 }
 
 .tess-send-label {

@@ -49,8 +49,8 @@ export function TessellatedContact({ open, onClose, reducedMotion }: Tessellated
   const [dims, setDims] = useState(() => {
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
     const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
-    const pw = Math.min(396, Math.max(296, vw - 32));
-    const ph = Math.min(436, Math.max(352, vh - 126));
+    const pw = Math.min(376, Math.max(292, vw - 32));
+    const ph = Math.min(412, Math.max(344, vh - 126));
     return { vw, vh, pw, ph };
   });
 
@@ -58,8 +58,8 @@ export function TessellatedContact({ open, onClose, reducedMotion }: Tessellated
     const onResize = () => {
       const vw = window.innerWidth;
       const vh = window.innerHeight;
-      const pw = Math.min(396, Math.max(296, vw - 32));
-      const ph = Math.min(436, Math.max(352, vh - 126));
+      const pw = Math.min(376, Math.max(292, vw - 32));
+      const ph = Math.min(412, Math.max(344, vh - 126));
       setDims({ vw, vh, pw, ph });
     };
     window.addEventListener('resize', onResize);
@@ -271,8 +271,8 @@ export function TessellatedContact({ open, onClose, reducedMotion }: Tessellated
                 ref={el => { polyRefs.current[idx] = el; }}
                 fill={fill}
                 stroke={stroke}
-                strokeWidth={isHighlighted ? '1.15' : '0.95'}
-                strokeLinejoin="bevel"
+                strokeWidth={isHighlighted ? '1.1' : '0.9'}
+                strokeLinejoin="round"
               />
             );
           })}
@@ -290,15 +290,15 @@ export function TessellatedContact({ open, onClose, reducedMotion }: Tessellated
         }}
         aria-label="Contact Synesthetic Systems"
       >
-        {/* Hit target over the 8-triangle origami close cross star (zero text glyph!) */}
+        {/* Hit target over the water-tight 20-triangle origami close cross inlay (zero text glyph!) */}
         <button
           type="button"
           className="tess-island-hit tess-close-hit"
           style={{
-            left: `${bounds.close.left}px`,
-            top: `${bounds.close.top}px`,
-            width: `${bounds.close.width}px`,
-            height: `${bounds.close.height}px`,
+            left: `${bounds.close.left - 4}px`,
+            top: `${bounds.close.top - 4}px`,
+            width: `${bounds.close.width + 8}px`,
+            height: `${bounds.close.height + 8}px`,
           }}
           onMouseEnter={() => { setHoveredIsland('close'); pulseIsland('close'); }}
           onMouseLeave={() => setHoveredIsland(prev => (prev === 'close' ? null : prev))}
@@ -408,12 +408,12 @@ export function TessellatedContact({ open, onClose, reducedMotion }: Tessellated
             />
           </div>
 
-          {/* Subtle floating status in the open lower-left negative space */}
+          {/* Subtle status inside the lower-left triangulated footer chassis */}
           <span
             className={`tess-status ${submitState === 'error' ? 'is-error' : ''}`}
             style={{
-              left: `${Math.round(dims.pw * 0.06)}px`,
-              top: `${Math.round(bounds.send.top + bounds.send.height * 0.32)}px`,
+              left: `${bounds.name.left}px`,
+              top: `${Math.round(bounds.send.top + bounds.send.height * 0.34)}px`,
             }}
             role="status"
           >
