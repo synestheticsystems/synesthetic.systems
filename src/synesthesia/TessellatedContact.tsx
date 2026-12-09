@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { buildContactTessellation, type Pt } from './contactTessellation';
+import {
+  buildContactTessellation,
+  type IslandId,
+  type Pt,
+} from './contactTessellation';
 
 const DEFAULT_CONTACT_ENDPOINT =
   (import.meta.env.VITE_CONTACT_ENDPOINT as string | undefined)
@@ -37,14 +41,16 @@ export function TessellatedContact({ open, onClose, reducedMotion }: Tessellated
   const [senderEmail, setSenderEmail] = useState('');
   const [message, setMessage] = useState('');
   const [honeypot, setHoneypot] = useState('');
+  const [activeIsland, setActiveIsland] = useState<IslandId | null>(null);
+  const [hoveredIsland, setHoveredIsland] = useState<IslandId | null>(null);
   const [submitState, setSubmitState] = useState<'idle' | 'sending' | 'sent' | 'error'>('idle');
   const [errorText, setErrorText] = useState('');
 
   const [dims, setDims] = useState(() => {
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
     const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
-    const pw = Math.min(368, Math.max(288, vw - 36));
-    const ph = Math.min(404, Math.max(336, vh - 124));
+    const pw = Math.min(396, Math.max(296, vw - 32));
+    const ph = Math.min(436, Math.max(352, vh - 126));
     return { vw, vh, pw, ph };
   });
 
@@ -52,8 +58,8 @@ export function TessellatedContact({ open, onClose, reducedMotion }: Tessellated
     const onResize = () => {
       const vw = window.innerWidth;
       const vh = window.innerHeight;
-      const pw = Math.min(368, Math.max(288, vw - 36));
-      const ph = Math.min(404, Math.max(336, vh - 124));
+      const pw = Math.min(396, Math.max(296, vw - 32));
+      const ph = Math.min(436, Math.max(352, vh - 126));
       setDims({ vw, vh, pw, ph });
     };
     window.addEventListener('resize', onResize);
@@ -62,51 +68,69 @@ export function TessellatedContact({ open, onClose, reducedMotion }: Tessellated
 
   const mesh = useMemo(() => buildContactTessellation(dims.pw, dims.ph), [dims.pw, dims.ph]);
 
-  // Panel anchor in bottom-right corner right above the geometric contact toggle button
+  // Anchor the 5 freestanding triangle islands in the lower-right corner above the toggle polygon
   const marginRight = Math.max(22, Math.round(dims.vw * 0.038));
   const marginBottom = Math.max(26, Math.round(dims.vh * 0.044)) + 56;
-  const panelLeft = Math.max(18, dims.vw - marginRight - dims.pw);
-  const panelTop = Math.max(18, dims.vh - marginBottom - dims.ph);
+  const panelLeft = Math.max(16, dims.vw - marginRight - dims.pw);
+  const panelTop = Math.max(16, dims.vh - marginBottom - dims.ph);
 
   const polyRefs = useRef<(SVGPolygonElement | null)[]>([]);
   const progressRef = useRef(0);
+  const rippleIslandRef = useRef<IslandId | null>(null);
+  const rippleBornMsRef = useRef(0);
+  const triggerRippleRef = useRef<((island: IslandId) => void) | null>(null);
 
   useEffect(() => {
     if (open) setMounted(true);
-    else setAssembled(false);
+    else {
+      setAssembled(false);
+      setActiveIsland(null);
+      setHoveredIsland(null);
+    }
   }, [open]);
 
   useEffect(() => {
     if (!mounted) return;
 
     let animId = 0;
+    let running = false;
     const startMs = performance.now();
     const fromP = progressRef.current;
     const toP = open ? 1 : 0;
     const totalDurationMs = reducedMotion ? 1 : (open ? 820 : 540);
 
-    const paintAt = (masterP: number) => {
+    const paintFrame = (nowMs: number, masterP: number) => {
       progressRef.current = masterP;
       const { vw, vh } = dims;
       const tris = mesh.triangles;
+
+      const ripAge = (nowMs - rippleBornMsRef.current) * 0.001;
+      const ripEnv = !reducedMotion && ripAge >= 0 && ripAge < 0.34
+        ? Math.sin(ripAge * 34) * Math.exp(-ripAge * 11) * 2.6
+        : 0;
+      const ripIsland = rippleIslandRef.current;
 
       for (let i = 0; i < tris.length; i++) {
         const poly = polyRefs.current[i];
         if (!poly) continue;
         const tri = tris[i];
 
-        // Per-triangle staggered 0..1 convergence progress
         const span = 1 - tri.stagger;
         const localRaw = open
           ? Math.max(0, Math.min(1, (masterP - tri.stagger) / Math.max(0.2, span)))
           : Math.max(0, Math.min(1, masterP / Math.max(0.2, span)));
 
-        // Smooth quartic deceleration as flying shards lock edge-to-edge into the corner
         const inv = 1 - localRaw;
         const flyAmt = reducedMotion ? 0 : inv * inv * inv * (open ? inv : 1);
 
-        const worldCx = panelLeft + tri.centroid[0];
-        const worldCy = panelTop + tri.centroid[1];
+        let worldCx = panelLeft + tri.centroid[0];
+        let worldCy = panelTop + tri.centroid[1];
+
+        // Subtle crystalline facet pulse when typing into an island or hovering close/send!
+        if (ripEnv !== 0 && tri.island === ripIsland && masterP > 0.98) {
+          worldCx += Math.cos(tri.ripplePhase) * ripEnv;
+          worldCy += Math.sin(tri.ripplePhase * 1.3) * ripEnv;
+        }
 
         const cosA = Math.cos(tri.launchAngle);
         const sinA = Math.sin(tri.launchAngle);
@@ -135,14 +159,18 @@ export function TessellatedContact({ open, onClose, reducedMotion }: Tessellated
     };
 
     const tick = () => {
-      const elapsed = performance.now() - startMs;
+      const nowMs = performance.now();
+      const elapsed = nowMs - startMs;
       const t = Math.min(1, elapsed / totalDurationMs);
       const nextP = fromP + (toP - fromP) * t;
-      paintAt(nextP);
+      paintFrame(nowMs, nextP);
 
-      if (t < 1) {
+      const ripStillActive = !reducedMotion && (nowMs - rippleBornMsRef.current) < 350;
+      if (t < 1 || ripStillActive) {
+        if (t >= 1 && open) setAssembled(true);
         animId = requestAnimationFrame(tick);
       } else {
+        running = false;
         if (open) {
           setAssembled(true);
         } else {
@@ -151,8 +179,23 @@ export function TessellatedContact({ open, onClose, reducedMotion }: Tessellated
       }
     };
 
+    triggerRippleRef.current = (island: IslandId) => {
+      if (reducedMotion) return;
+      rippleIslandRef.current = island;
+      rippleBornMsRef.current = performance.now();
+      if (!running) {
+        running = true;
+        animId = requestAnimationFrame(tick);
+      }
+    };
+
+    running = true;
     animId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(animId);
+    return () => {
+      running = false;
+      triggerRippleRef.current = null;
+      cancelAnimationFrame(animId);
+    };
   }, [dims, mesh, mounted, open, panelLeft, panelTop, reducedMotion]);
 
   useEffect(() => {
@@ -164,8 +207,13 @@ export function TessellatedContact({ open, onClose, reducedMotion }: Tessellated
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose, open]);
 
+  const pulseIsland = useCallback((island: IslandId) => {
+    triggerRippleRef.current?.(island);
+  }, []);
+
   const handleSubmit = useCallback(async (e: React.FormEvent) => {
     e.preventDefault();
+    pulseIsland('send');
     if (honeypot) {
       setSubmitState('sent');
       return;
@@ -193,15 +241,17 @@ export function TessellatedContact({ open, onClose, reducedMotion }: Tessellated
       setMessage('');
     } catch {
       setSubmitState('error');
-      setErrorText('Relay unreachable — try again in a moment.');
+      setErrorText('relay unreachable');
     }
-  }, [honeypot, message, senderEmail, senderName, submitState]);
+  }, [honeypot, message, pulseIsland, senderEmail, senderName, submitState]);
 
   if (!mounted) return null;
 
+  const { bounds } = mesh;
+
   return (
     <div className="tess-contact-stage" aria-hidden={!open}>
-      {/* Fullscreen SVG flight stage so multi-sized triangles fly in from off-screen in ALL 360° directions */}
+      {/* Fullscreen SVG stage: 5 freestanding pure-triangle sculptures with open WebGPU space between them */}
       <svg
         className="tess-contact-svg"
         viewBox={`0 0 ${dims.vw} ${dims.vh}`}
@@ -209,24 +259,27 @@ export function TessellatedContact({ open, onClose, reducedMotion }: Tessellated
         aria-hidden="true"
       >
         <g>
-          {mesh.triangles.map((tri, idx) => (
-            <polygon
-              key={idx}
-              ref={el => { polyRefs.current[idx] = el; }}
-              fill={
-                submitState === 'sent' && tri.zone === 'send'
-                  ? 'rgba(52, 186, 134, 0.92)'
-                  : tri.fill
-              }
-              stroke={tri.stroke}
-              strokeWidth="0.9"
-              strokeLinejoin="bevel"
-            />
-          ))}
+          {mesh.triangles.map((tri, idx) => {
+            const isHighlighted = activeIsland === tri.island || hoveredIsland === tri.island;
+            const fill = submitState === 'sent'
+              ? tri.fillSent
+              : (isHighlighted ? tri.fillActive : tri.fillIdle);
+            const stroke = isHighlighted ? tri.strokeActive : tri.strokeIdle;
+            return (
+              <polygon
+                key={idx}
+                ref={el => { polyRefs.current[idx] = el; }}
+                fill={fill}
+                stroke={stroke}
+                strokeWidth={isHighlighted ? '1.15' : '0.95'}
+                strokeLinejoin="bevel"
+              />
+            );
+          })}
         </g>
       </svg>
 
-      {/* Interactive form controls aligned directly inside the recessed tessellated crystal wells */}
+      {/* Transparent interactive targets mapped 1:1 onto the 5 freestanding triangle islands */}
       <section
         className={`tess-contact-panel ${assembled && open ? 'is-assembled' : ''}`}
         style={{
@@ -237,17 +290,23 @@ export function TessellatedContact({ open, onClose, reducedMotion }: Tessellated
         }}
         aria-label="Contact Synesthetic Systems"
       >
-        <div className="tess-header">
-          <span className="tess-title">contact · synesthetic systems</span>
-          <button
-            type="button"
-            className="tess-close-btn"
-            onClick={onClose}
-            aria-label="Close contact form"
-          >
-            ×
-          </button>
-        </div>
+        {/* Hit target over the 8-triangle origami close cross star (zero text glyph!) */}
+        <button
+          type="button"
+          className="tess-island-hit tess-close-hit"
+          style={{
+            left: `${bounds.close.left}px`,
+            top: `${bounds.close.top}px`,
+            width: `${bounds.close.width}px`,
+            height: `${bounds.close.height}px`,
+          }}
+          onMouseEnter={() => { setHoveredIsland('close'); pulseIsland('close'); }}
+          onMouseLeave={() => setHoveredIsland(prev => (prev === 'close' ? null : prev))}
+          onFocus={() => setActiveIsland('close')}
+          onBlur={() => setActiveIsland(prev => (prev === 'close' ? null : prev))}
+          onClick={onClose}
+          aria-label="Close contact form"
+        />
 
         <form className="tess-form" onSubmit={handleSubmit}>
           <input
@@ -261,34 +320,58 @@ export function TessellatedContact({ open, onClose, reducedMotion }: Tessellated
             aria-hidden="true"
           />
 
+          {/* Island 1: Freestanding `name` triangle shard */}
           <div
-            className="tess-well tess-well-identity"
+            className="tess-island-field"
             style={{
-              top: `${Math.round(dims.ph * 0.155)}px`,
-              height: `${Math.round(dims.ph * 0.24)}px`,
+              left: `${bounds.name.left}px`,
+              top: `${bounds.name.top}px`,
+              width: `${bounds.name.width}px`,
+              height: `${bounds.name.height}px`,
             }}
+            onMouseEnter={() => setHoveredIsland('name')}
+            onMouseLeave={() => setHoveredIsland(prev => (prev === 'name' ? null : prev))}
           >
             <input
               type="text"
-              className="tess-input tess-input-name"
-              placeholder="name (optional)"
+              className="tess-input"
+              placeholder="name"
               value={senderName}
+              onFocus={() => { setActiveIsland('name'); pulseIsland('name'); }}
+              onBlur={() => setActiveIsland(prev => (prev === 'name' ? null : prev))}
               onChange={e => {
                 setSenderName(e.target.value);
+                pulseIsland('name');
                 if (submitState === 'sent' || submitState === 'error') setSubmitState('idle');
               }}
               maxLength={120}
               aria-label="Your name"
             />
-            <div className="tess-well-divider" />
+          </div>
+
+          {/* Island 2: Freestanding `email` triangle shard */}
+          <div
+            className="tess-island-field"
+            style={{
+              left: `${bounds.email.left}px`,
+              top: `${bounds.email.top}px`,
+              width: `${bounds.email.width}px`,
+              height: `${bounds.email.height}px`,
+            }}
+            onMouseEnter={() => setHoveredIsland('email')}
+            onMouseLeave={() => setHoveredIsland(prev => (prev === 'email' ? null : prev))}
+          >
             <input
               type="email"
               required
-              className="tess-input tess-input-email"
-              placeholder="your@email"
+              className="tess-input"
+              placeholder="email"
               value={senderEmail}
+              onFocus={() => { setActiveIsland('email'); pulseIsland('email'); }}
+              onBlur={() => setActiveIsland(prev => (prev === 'email' ? null : prev))}
               onChange={e => {
                 setSenderEmail(e.target.value);
+                pulseIsland('email');
                 if (submitState === 'sent' || submitState === 'error') setSubmitState('idle');
               }}
               maxLength={180}
@@ -296,20 +379,28 @@ export function TessellatedContact({ open, onClose, reducedMotion }: Tessellated
             />
           </div>
 
+          {/* Island 3: Freestanding `message` multi-scale crystal vessel */}
           <div
-            className="tess-well tess-well-message"
+            className="tess-island-field"
             style={{
-              top: `${Math.round(dims.ph * 0.435)}px`,
-              height: `${Math.round(dims.ph * 0.33)}px`,
+              left: `${bounds.message.left}px`,
+              top: `${bounds.message.top}px`,
+              width: `${bounds.message.width}px`,
+              height: `${bounds.message.height}px`,
             }}
+            onMouseEnter={() => setHoveredIsland('message')}
+            onMouseLeave={() => setHoveredIsland(prev => (prev === 'message' ? null : prev))}
           >
             <textarea
               required
               className="tess-textarea"
-              placeholder="message…"
+              placeholder="message"
               value={message}
+              onFocus={() => { setActiveIsland('message'); pulseIsland('message'); }}
+              onBlur={() => setActiveIsland(prev => (prev === 'message' ? null : prev))}
               onChange={e => {
                 setMessage(e.target.value);
+                pulseIsland('message');
                 if (submitState === 'sent' || submitState === 'error') setSubmitState('idle');
               }}
               maxLength={4000}
@@ -317,26 +408,39 @@ export function TessellatedContact({ open, onClose, reducedMotion }: Tessellated
             />
           </div>
 
-          <div
-            className="tess-footer"
+          {/* Subtle floating status in the open lower-left negative space */}
+          <span
+            className={`tess-status ${submitState === 'error' ? 'is-error' : ''}`}
             style={{
-              top: `${Math.round(dims.ph * 0.79)}px`,
-              height: `${Math.round(dims.ph * 0.165)}px`,
+              left: `${Math.round(dims.pw * 0.06)}px`,
+              top: `${Math.round(bounds.send.top + bounds.send.height * 0.32)}px`,
             }}
+            role="status"
           >
-            <span className={`tess-status ${submitState === 'error' ? 'is-error' : ''}`} role="status">
-              {submitState === 'sending' && 'transmitting…'}
-              {submitState === 'sent' && 'sent · thank you'}
-              {submitState === 'error' && errorText}
-            </span>
-            <button
-              type="submit"
-              className="tess-send-btn"
-              disabled={submitState === 'sending'}
-            >
-              {submitState === 'sent' ? 'sent' : 'transmit'}
-            </button>
-          </div>
+            {submitState === 'sending' && 'sending…'}
+            {submitState === 'sent' && 'sent'}
+            {submitState === 'error' && errorText}
+          </span>
+
+          {/* Island 4: Freestanding `send` terracotta wing sculpture */}
+          <button
+            type="submit"
+            className="tess-island-hit tess-send-hit"
+            style={{
+              left: `${bounds.send.left}px`,
+              top: `${bounds.send.top}px`,
+              width: `${bounds.send.width}px`,
+              height: `${bounds.send.height}px`,
+            }}
+            disabled={submitState === 'sending'}
+            onMouseEnter={() => { setHoveredIsland('send'); pulseIsland('send'); }}
+            onMouseLeave={() => setHoveredIsland(prev => (prev === 'send' ? null : prev))}
+            onFocus={() => setActiveIsland('send')}
+            onBlur={() => setActiveIsland(prev => (prev === 'send' ? null : prev))}
+            aria-label="Send message"
+          >
+            <span className="tess-send-label">{submitState === 'sent' ? 'sent' : 'send'}</span>
+          </button>
         </form>
       </section>
     </div>

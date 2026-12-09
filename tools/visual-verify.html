@@ -461,22 +461,31 @@
             PROJECT_LINKS.map(l => `${l.label}->${l.href}`).join(', '),
           );
 
-          const tess = buildContactTessellation(364, 400);
+          const tess = buildContactTessellation(396, 436);
           const areas = tess.triangles.map(t => t.area).sort((a, b) => a - b);
           const minArea = areas[0] || 1;
           const maxArea = areas[areas.length - 1] || 1;
           const quadrants = [0, 0, 0, 0];
+          const islandCounts = { name: 0, email: 0, message: 0, send: 0, close: 0 };
           for (const tri of tess.triangles) {
             const qx = Math.cos(tri.launchAngle) >= 0 ? 1 : 0;
             const qy = Math.sin(tri.launchAngle) >= 0 ? 2 : 0;
             quadrants[qx + qy]++;
+            islandCounts[tri.island] = (islandCounts[tri.island] || 0) + 1;
           }
+          const maxYFor = id => Math.max(...tess.triangles.filter(t => t.island === id).flatMap(t => [t.a[1], t.b[1], t.c[1]]));
+          const minYFor = id => Math.min(...tess.triangles.filter(t => t.island === id).flatMap(t => [t.a[1], t.b[1], t.c[1]]));
+          const rift1 = minYFor('email') - maxYFor('name');
+          const rift2 = minYFor('message') - maxYFor('email');
+          const rift3 = minYFor('send') - maxYFor('message');
           check(
-            tess.triangles.length >= 75
+            tess.triangles.length >= 90
               && maxArea / minArea > 8.0
-              && quadrants.every(q => q >= 12),
-            'Tessellated contact form builds multi-sized triangles (>8x size ratio) flying from all 360-degree off-screen quadrants',
-            `tris=${tess.triangles.length}, areaRange=${minArea.toFixed(0)}..${maxArea.toFixed(0)}px2 (${(maxArea / minArea).toFixed(1)}x), quadrants=${quadrants.join('/')}`,
+              && quadrants.every(q => q >= 15)
+              && Object.values(islandCounts).every(c => c >= 8)
+              && rift1 >= 12 && rift2 >= 12 && rift3 >= 12,
+            'Pure-triangle contact form builds 5 freestanding multi-sized triangle sculptures separated by open WebGPU rifts',
+            `tris=${tess.triangles.length}, islands=${JSON.stringify(islandCounts)}, rifts=${rift1.toFixed(1)}/${rift2.toFixed(1)}/${rift3.toFixed(1)}px, areaRatio=${(maxArea / minArea).toFixed(1)}x`,
           );
 
           statusEl.textContent = failures === 0 ? 'ALL CHECKS PASSED' : `${failures} FAILED`;
