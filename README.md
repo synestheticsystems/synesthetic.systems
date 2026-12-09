@@ -1,50 +1,31 @@
-# React + TypeScript + Vite
+# Synesthetic Systems
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+A fullscreen audio-reactive WebGPU synesthesia experience for `synesthetic.systems`.
 
-Currently, two official plugins are available:
+## Architecture
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react/README.md) uses [Babel](https://babeljs.io/) for Fast Refresh
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react-swc) uses [SWC](https://swc.rs/) for Fast Refresh
+- **Visual Layers (`src/synesthesia/`):**
+  - **Luminous Threads (`threads.ts`):** Periodic 3D curved cubic-Bézier spectral filament tapestry with three blendable motion fields: **Dancing** (elastic rhythmic sway and frequency tilt), **Breathing** (8-zone speech-frequency regional expansion and contraction), and **Swim-Through** (non-returning 3D glide with central foveal parting).
+  - **Banded Spectrogram (`shaders.ts`):** 32-band speech-calibrated (`85 Hz – 3.8 kHz`) horizontal spectral waterfall fracturing cleanly over time.
+  - **Acoustic Caustics (`shaders.ts`):** Coupled 2-substep 2D wave simulation emitting phase-matched fronts evenly across all four screen edges with chromatic prism dispersion and HDR bloom (`renderer.ts`).
+  - **Filament Typography (`filamentText.ts`, `CornerWordmark.tsx`, `WordPuffOverlay.tsx`):** Stroke-fitted `Inter Variable` 250 quadratic-Bézier spectral filaments for the corner `synesthetic systems` wordmark and faint center-outward spoken-word puffs.
+- **Audio Engine (`src/audio/`):**
+  - **Live Microphone + Stereo Chorus (`engine.ts`):** Always-open low-latency vocal input stage feeding a 4-voice quadrature Stereo Chorus (`< 15 ms` Haas fusion) and unitary 4×4 Hadamard prime-delay **Chorus Decay** (`0.00–3.00 s`) sustain network.
+  - **Background Ambience & Spoken Words (`public/ambience/`, `public/words/`):** Selectable ambient and music beds (`Music · Haze` default) paired with periodic understated spoken conceptual words (`tools/generate-voice-words.mjs`).
+- **Controls (`src/App.tsx`, `GeometricToggle.tsx`):**
+  - Lower-left morphing flat geometric shape toggles live microphone capture (`Space`).
+  - Upper-right `Lab` button (`L`) opens the Lighting Lab parameter drawer; `H` or `?pure` enters Pure View; `?mute` starts muted.
 
-## Expanding the ESLint configuration
+## Development & Verification
 
-If you are developing a production application, we recommend updating the configuration to enable type aware lint rules:
-
-- Configure the top-level `parserOptions` property like this:
-
-```js
-export default tseslint.config({
-  languageOptions: {
-    // other options...
-    parserOptions: {
-      project: ['./tsconfig.node.json', './tsconfig.app.json'],
-      tsconfigRootDir: import.meta.dirname,
-    },
-  },
-})
+```sh
+bun install
+./dev.sh
+bun run check
+bun run lint
+bun run build
 ```
 
-- Replace `tseslint.configs.recommended` to `tseslint.configs.recommendedTypeChecked` or `tseslint.configs.strictTypeChecked`
-- Optionally add `...tseslint.configs.stylisticTypeChecked`
-- Install [eslint-plugin-react](https://github.com/jsx-eslint/eslint-plugin-react) and update the config:
+Open `/tools/visual-verify.html` on the dev server to run the deterministic zero-audio WebGPU + `OfflineAudioContext` verification suite.
 
-```js
-// eslint.config.js
-import react from 'eslint-plugin-react'
-
-export default tseslint.config({
-  // Set the react version
-  settings: { react: { version: '18.3' } },
-  plugins: {
-    // Add the react plugin
-    react,
-  },
-  rules: {
-    // other rules...
-    // Enable its recommended rules
-    ...react.configs.recommended.rules,
-    ...react.configs['jsx-runtime'].rules,
-  },
-})
-```
+Production builds deploy automatically via `.github/workflows/deploy.yml` on pushes to `main`.

@@ -1,11 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Synesthetic Systems">
-  <defs>
-    <linearGradient id="ss" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#2f6fd6"/>
-      <stop offset="0.5" stop-color="#15807a"/>
-      <stop offset="1" stop-color="#1f9a3f"/>
-    </linearGradient>
-  </defs>
-  <rect width="64" height="64" rx="14" fill="#0a0a0c"/>
-  <path d="M32 9 L52.8 21 L52.8 43 L32 55 L11.2 43 L11.2 21 Z" fill="url(#ss)"/>
+  <defs><linearGradient id="spectrum"><stop stop-color="#c278f5"/><stop offset=".5" stop-color="#75e1eb"/><stop offset="1" stop-color="#f6cb80"/></linearGradient></defs>
+  <rect width="64" height="64" rx="15" fill="#050505"/>
+  <path d="M10 43 22 16 34 36 52 22M10 43 34 36 45 53 52 22M22 16 52 22" fill="none" stroke="url(#spectrum)" stroke-width="1.2"/>
+  <g fill="url(#spectrum)"><circle cx="10" cy="43" r="2.5"/><circle cx="22" cy="16" r="3"/><circle cx="34" cy="36" r="3.5"/><circle cx="52" cy="22" r="2.5"/><circle cx="45" cy="53" r="2"/></g>
 </svg>

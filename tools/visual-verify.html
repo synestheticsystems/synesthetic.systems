@@ -1,0 +1,466 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Synesthetic Systems — Deterministic Visual Test Suite</title>
+    <style>
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        padding: 18px 22px;
+        font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+        background: #0a0a0e;
+        color: #d7d2e2;
+      }
+      header {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        margin-bottom: 12px;
+      }
+      h1 {
+        margin: 0;
+        font-size: 14px;
+        font-weight: 600;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: #f0ecf8;
+      }
+      #status {
+        padding: 3px 9px;
+        border-radius: 4px;
+        font-weight: 600;
+        background: #1d1b27;
+      }
+      #status.pass { background: #143828; color: #7ef0b8; }
+      #status.fail { background: #44181e; color: #ff99a4; }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 12px;
+        margin-bottom: 14px;
+      }
+      figure {
+        margin: 0;
+        border: 1px solid #ffffff1c;
+        border-radius: 6px;
+        overflow: hidden;
+        background: #020203;
+      }
+      figure img {
+        display: block;
+        width: 100%;
+        aspect-ratio: 16 / 9;
+        object-fit: cover;
+      }
+      figcaption {
+        padding: 6px 9px;
+        font-size: 11px;
+        color: #aaa2ba;
+        background: #111018;
+        border-top: 1px solid #ffffff14;
+      }
+      pre {
+        margin: 0;
+        padding: 12px 14px;
+        border-radius: 6px;
+        border: 1px solid #ffffff16;
+        background: #0f0e15;
+        white-space: pre-wrap;
+        color: #c8c1d6;
+      }
+      #stage {
+        position: fixed;
+        left: -9999px;
+        top: 0;
+        width: 640px;
+        height: 360px;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>Synesthetic Systems · Deterministic Visual Test Suite (Zero Audio Output)</h1>
+      <span id="status">RUNNING…</span>
+    </header>
+    <div class="grid" id="gallery"></div>
+    <pre id="report">Initializing deterministic WebGPU test harness…</pre>
+    <canvas id="stage" width="640" height="360"></canvas>
+
+    <script type="module">
+      import { SynesthesiaRenderer } from '/src/synesthesia/renderer.ts';
+      import { buildPuffWordGeometry, drawPuffWordFrame } from '/src/synesthesia/filamentText.ts';
+      import { AMBIENT_TRACKS, DEFAULT_PARAMS, PARADIGM_PRESETS, SPOKEN_WORD_CLIPS } from '/src/synesthesia/types.ts';
+      import { DeterministicSpeechSignal } from '/src/audio/testSignal.ts';
+      import { buildStereoChorusDsp } from '/src/audio/engine.ts';
+
+      const statusEl = document.getElementById('status');
+      const reportEl = document.getElementById('report');
+      const galleryEl = document.getElementById('gallery');
+      const stage = document.getElementById('stage');
+
+      const W = 640;
+      const H = 360;
+      const DT = 1 / 60;
+
+      const snapCanvas = document.createElement('canvas');
+      snapCanvas.width = W;
+      snapCanvas.height = H;
+      const snapCtx = snapCanvas.getContext('2d', { willReadFrequently: true });
+
+      const logs = [];
+      let failures = 0;
+
+      function check(condition, label, detail = '') {
+        if (condition) {
+          logs.push(`PASS: ${label}${detail ? ` (${detail})` : ''}`);
+        } else {
+          failures++;
+          logs.push(`FAIL: ${label}${detail ? ` (${detail})` : ''}`);
+        }
+        reportEl.textContent = logs.join('\n');
+      }
+
+      function measureRegion(pixels, x0, y0, x1, y1) {
+        const ix0 = Math.max(0, Math.floor(x0 * W));
+        const iy0 = Math.max(0, Math.floor(y0 * H));
+        const ix1 = Math.min(W, Math.ceil(x1 * W));
+        const iy1 = Math.min(H, Math.ceil(y1 * H));
+        let sum = 0;
+        let count = 0;
+        const samples = [];
+        for (let y = iy0; y < iy1; y += 2) {
+          for (let x = ix0; x < ix1; x += 2) {
+            const o = (y * W + x) * 4;
+            const lum = (pixels[o] * 0.2126 + pixels[o + 1] * 0.7152 + pixels[o + 2] * 0.0722) / 255;
+            sum += lum;
+            count++;
+            samples.push(lum);
+          }
+        }
+        samples.sort((a, b) => a - b);
+        const mean = count ? sum / count : 0;
+        const p95 = samples.length ? samples[Math.floor(samples.length * 0.95)] : 0;
+        const p99 = samples.length ? samples[Math.floor(samples.length * 0.99)] : 0;
+        return { mean, p95, p99 };
+      }
+
+      function addCard(title, metricsText) {
+        const fig = document.createElement('figure');
+        const img = document.createElement('img');
+        img.src = snapCanvas.toDataURL('image/png');
+        img.alt = title;
+        const cap = document.createElement('figcaption');
+        cap.textContent = `${title} — ${metricsText}`;
+        fig.append(img, cap);
+        galleryEl.append(fig);
+      }
+
+      async function runScenario(params, stimulusKind, frames) {
+        const renderer = await SynesthesiaRenderer.create(stage);
+        renderer.resize(W, H, 1);
+        const sig = new DeterministicSpeechSignal();
+        let elapsed = 0;
+        for (let f = 0; f < frames; f++) {
+          elapsed += DT;
+          const feat = sig.step(DT, stimulusKind);
+          renderer.render(elapsed, DT, feat, params, stimulusKind === 'silence' ? 0 : 1, false);
+        }
+        await renderer.device.queue.onSubmittedWorkDone();
+        snapCtx.drawImage(stage, 0, 0);
+        const data = snapCtx.getImageData(0, 0, W, H).data;
+        renderer.destroy();
+        return data;
+      }
+
+      async function main() {
+        try {
+          // 1. Resting Luminous Threads (Silence): visible gossamer filaments, dark background, no whiteout
+          const pThreadsRest = { ...DEFAULT_PARAMS, ...PARADIGM_PRESETS.threads.params };
+          const pxRest = await runScenario(pThreadsRest, 'silence', 20);
+          const mRest = measureRegion(pxRest, 0.05, 0.05, 0.95, 0.95);
+          addCard('1. Threads (Silence / 100%)', `mean=${mRest.mean.toFixed(3)} p99=${mRest.p99.toFixed(3)}`);
+          check(mRest.p99 > 0.08 && mRest.mean < 0.09, 'Resting Luminous Threads are clearly visible yet airy on obsidian', `mean=${mRest.mean.toFixed(4)}, p99=${mRest.p99.toFixed(3)}`);
+
+          // 2. Luminous Threads Slider Monotonicity (0% < 40% < 100%)
+          const pxZero = await runScenario({ ...pThreadsRest, threads: 0.0 }, 'silence', 12);
+          const pxMid = await runScenario({ ...pThreadsRest, threads: 0.40 }, 'silence', 12);
+          const mZero = measureRegion(pxZero, 0.05, 0.05, 0.95, 0.95);
+          const mMid = measureRegion(pxMid, 0.05, 0.05, 0.95, 0.95);
+          check(
+            mZero.p99 < 0.025 && mZero.mean < mMid.mean && mMid.mean < mRest.mean && mMid.p99 < mRest.p99 * 0.82,
+            'Luminous Threads slider scales luminance monotonically (0% < 40% < 100%)',
+            `p99: 0%=${mZero.p99.toFixed(3)}, 40%=${mMid.p99.toFixed(3)}, 100%=${mRest.p99.toFixed(3)}`,
+          );
+
+          // 3. Active Luminous Threads (Speech): brighter than silence, no full-screen blowout
+          const pxThreadsActive = await runScenario(pThreadsRest, 'speech', 90);
+          const mThreadsActive = measureRegion(pxThreadsActive, 0.05, 0.05, 0.95, 0.95);
+          addCard('2. Threads (Active Speech)', `mean=${mThreadsActive.mean.toFixed(3)} p99=${mThreadsActive.p99.toFixed(3)}`);
+          check(
+            mThreadsActive.mean > mRest.mean * 1.35 && mThreadsActive.mean < 0.22,
+            'Active speech brightens & animates Luminous Threads without smearing/blowout',
+            `restMean=${mRest.mean.toFixed(4)} -> activeMean=${mThreadsActive.mean.toFixed(4)}`,
+          );
+
+          // 4. Thread Motion Styles Produce Distinct Frame Outputs (Dancing vs Breathing vs Swim-Through)
+          const pxDanceOnly = await runScenario({ ...pThreadsRest, threadDance: 1, threadBreath: 0, threadSwim: 0 }, 'speech', 75);
+          const pxBreathOnly = await runScenario({ ...pThreadsRest, threadDance: 0, threadBreath: 1, threadSwim: 0 }, 'speech', 75);
+          addCard('3. Threads (Breathing Solo)', '100% regional expansion/contraction');
+          const pxSwimOnly = await runScenario({ ...pThreadsRest, threadDance: 0, threadBreath: 0, threadSwim: 1 }, 'speech', 75);
+          addCard('4. Threads (Swim-Through Solo)', '100% foveal parting & glide');
+
+          let diffDB = 0;
+          let diffBS = 0;
+          for (let i = 0; i < pxDanceOnly.length; i += 16) {
+            diffDB += Math.abs(pxDanceOnly[i] - pxBreathOnly[i]) + Math.abs(pxDanceOnly[i + 1] - pxBreathOnly[i + 1]);
+            diffBS += Math.abs(pxBreathOnly[i] - pxSwimOnly[i]) + Math.abs(pxBreathOnly[i + 1] - pxSwimOnly[i + 1]);
+          }
+          const normSamples = pxDanceOnly.length / 16;
+          check(diffDB / normSamples > 4.0 && diffBS / normSamples > 4.0, 'Dancing, Breathing, and Swim-Through produce distinct visual motion fields', `diffDB=${(diffDB / normSamples).toFixed(1)}, diffBS=${(diffBS / normSamples).toFixed(1)}`);
+
+          const mSwimCenter = measureRegion(pxSwimOnly, 0.38, 0.36, 0.62, 0.64);
+          const mSwimRing = measureRegion(pxSwimOnly, 0.12, 0.12, 0.88, 0.88);
+          check(mSwimCenter.mean < mSwimRing.mean * 0.92, 'Swim-Through parts filaments away from the central fovea', `fovea=${mSwimCenter.mean.toFixed(4)} vs surround=${mSwimRing.mean.toFixed(4)}`);
+
+          // 5. 4-Edge Acoustic Caustics: all 4 edges emit evenly + waves cross interior + obsidian floor preserved
+          const pCaustics = { ...DEFAULT_PARAMS, ...PARADIGM_PRESETS.caustics.params };
+          const pxCaustics = await runScenario(pCaustics, 'speech', 150);
+          const mCaustAll = measureRegion(pxCaustics, 0.0, 0.0, 1.0, 1.0);
+          const mCaustCenter = measureRegion(pxCaustics, 0.25, 0.25, 0.75, 0.75);
+          const mLeft = measureRegion(pxCaustics, 0.01, 0.15, 0.14, 0.85);
+          const mRight = measureRegion(pxCaustics, 0.86, 0.15, 0.99, 0.85);
+          const mTop = measureRegion(pxCaustics, 0.18, 0.01, 0.82, 0.16);
+          const mBottom = measureRegion(pxCaustics, 0.18, 0.84, 0.82, 0.99);
+          addCard('5. Acoustic Caustics (4-Edge Speech)', `mean=${mCaustAll.mean.toFixed(3)} ctrP99=${mCaustCenter.p99.toFixed(2)} L=${mLeft.mean.toFixed(2)} R=${mRight.mean.toFixed(2)}`);
+
+          const lrRatio = mLeft.mean / Math.max(0.0001, mRight.mean);
+          check(
+            mLeft.p95 > 0.06 && mRight.p95 > 0.06 && mTop.p95 > 0.05 && mBottom.p95 > 0.06 && lrRatio > 0.65 && lrRatio < 1.55,
+            'Acoustic Caustics emit symmetrically across all 4 screen edges (no right-edge bias)',
+            `L=${mLeft.mean.toFixed(3)}, R=${mRight.mean.toFixed(3)}, T=${mTop.mean.toFixed(3)}, B=${mBottom.mean.toFixed(3)}, L/R=${lrRatio.toFixed(2)}`,
+          );
+          check(
+            mCaustCenter.p99 > 0.16 && mCaustCenter.p95 > 0.045,
+            'Acoustic Caustics propagate inward and form active interference webs across the center',
+            `centerMean=${mCaustCenter.mean.toFixed(3)}, centerP95=${mCaustCenter.p95.toFixed(3)}, centerP99=${mCaustCenter.p99.toFixed(3)}`,
+          );
+          check(
+            mCaustAll.mean < 0.28 && mCaustAll.p99 > 0.25,
+            'Acoustic Caustics maintain high-contrast focal ridges on dark obsidian (zero full-screen whiteout)',
+            `mean=${mCaustAll.mean.toFixed(3)}, p99=${mCaustAll.p99.toFixed(3)}`,
+          );
+
+          // 6. 32-Band Speech Spectrogram Frequency Calibration (120 Hz -> bottom, 2600 Hz -> top)
+          const pSpec = { ...DEFAULT_PARAMS, ...PARADIGM_PRESETS.spectrogram.params };
+          const pxSpecLow = await runScenario(pSpec, 'low120Hz', 60);
+          const lowInBottom = measureRegion(pxSpecLow, 0.55, 0.74, 0.95, 0.97).mean;
+          const lowInMid = measureRegion(pxSpecLow, 0.55, 0.35, 0.95, 0.60).mean;
+
+          const pxSpecFull = await runScenario(pSpec, 'speech', 100);
+          const mSpecFull = measureRegion(pxSpecFull, 0.10, 0.05, 0.96, 0.96);
+          addCard('6. Banded Spectrogram (32 Speech Bands)', `mean=${mSpecFull.mean.toFixed(3)} p99=${mSpecFull.p99.toFixed(3)}`);
+
+          check(
+            lowInBottom > lowInMid * 4.0 && lowInBottom > 0.02,
+            'Speech spectrogram maps 120 Hz vocal fundamental cleanly to bottom bands (not mid-chart)',
+            `bottom=${lowInBottom.toFixed(4)} vs mid=${lowInMid.toFixed(4)}`,
+          );
+
+          // 7. OfflineAudioContext Deterministic Stereo Chorus DSP Checks (100% in-memory, zero speakers!)
+          async function renderOfflineChorus(decaySec) {
+            const sr = 48000;
+            const totalSec = 1.6;
+            const off = new OfflineAudioContext(2, Math.floor(sr * totalSec), sr);
+            const dsp = buildStereoChorusDsp(off, {
+              outputLevel: 0.8,
+              chorusMix: 0.70,
+              chorusRateHz: 0.65,
+              chorusSweepMs: 1.35,
+              chorusDecaySec: decaySec,
+            });
+            dsp.output.connect(off.destination);
+
+            // Deterministic 0.35s vocal-harmonic burst starting abruptly at t = 0.05s (tests phrase onset & decay tail!)
+            const src = off.createOscillator();
+            src.type = 'sawtooth';
+            src.frequency.value = 180;
+            const formant = off.createBiquadFilter();
+            formant.type = 'bandpass';
+            formant.frequency.value = 640;
+            formant.Q.value = 2.2;
+            const env = off.createGain();
+            env.gain.setValueAtTime(0, 0);
+            env.gain.setValueAtTime(0.35, 0.050);
+            env.gain.setValueAtTime(0.35, 0.400);
+            env.gain.setValueAtTime(0, 0.402);
+
+            src.connect(formant);
+            formant.connect(env);
+            env.connect(dsp.input);
+            src.start(0.050);
+            src.stop(0.405);
+
+            const rendered = await off.startRendering();
+            const chL = rendered.getChannelData(0);
+            const chR = rendered.getChannelData(1);
+            const rmsWindow = (t0, t1) => {
+              const i0 = Math.floor(t0 * sr);
+              const i1 = Math.min(chL.length, Math.floor(t1 * sr));
+              let acc = 0;
+              for (let i = i0; i < i1; i++) {
+                acc += 0.5 * (chL[i] * chL[i] + chR[i] * chR[i]);
+              }
+              return Math.sqrt(acc / Math.max(1, i1 - i0));
+            };
+            return {
+              onsetRms: rmsWindow(0.056, 0.091), // first 35 ms syllable attack (after 6ms safety limiter lookahead)
+              steadyRms: rmsWindow(0.150, 0.350),
+              tailRms: rmsWindow(0.600, 1.050),  // 200..650 ms after phrase ends!
+            };
+          }
+
+          const dspZero = await renderOfflineChorus(0.0);
+          const dspMid = await renderOfflineChorus(0.85);
+          const dspLong = await renderOfflineChorus(2.20);
+
+          check(
+            dspMid.onsetRms > dspMid.steadyRms * 0.52 && dspMid.onsetRms > 0.04,
+            'Stereo Chorus responds immediately at phrase onset without gate cutout',
+            `onset35ms=${dspMid.onsetRms.toFixed(4)} vs steady=${dspMid.steadyRms.toFixed(4)}`,
+          );
+          check(
+            dspZero.tailRms < 0.002 && dspMid.tailRms > 0.006 && dspLong.tailRms > dspMid.tailRms * 1.45 && Number.isFinite(dspLong.tailRms),
+            'Chorus Decay slider smoothly extends stereo sustain tail (0.00 s < 0.85 s < 2.20 s)',
+            `tailRMS: 0s=${dspZero.tailRms.toFixed(4)}, 0.85s=${dspMid.tailRms.toFixed(4)}, 2.2s=${dspLong.tailRms.toFixed(4)}`,
+          );
+
+          // 8. Verify all 10 Epidemic Sound ambient & music MP3 assets serve & decode cleanly in OfflineAudioContext
+          const activeAmbience = AMBIENT_TRACKS.filter(t => t.url !== null);
+          const decodeCtx = new OfflineAudioContext(2, 128, 48000);
+          const decodedSummary = [];
+          let allDecodedOk = activeAmbience.length === 10;
+          for (const track of activeAmbience) {
+            const res = await fetch(track.url);
+            const ct = res.headers.get('content-type') || '';
+            if (!res.ok || ct.includes('text/html')) {
+              allDecodedOk = false;
+              break;
+            }
+            const buf = await decodeCtx.decodeAudioData(await res.arrayBuffer());
+            if (!(buf.duration > 5)) allDecodedOk = false;
+            decodedSummary.push(`${track.id}:${buf.duration.toFixed(0)}s`);
+          }
+          check(
+            allDecodedOk,
+            'All 10 selectable Epidemic Sound ambient & music tracks fetch and decode cleanly',
+            decodedSummary.join(', '),
+          );
+
+          // 9. Verify all 19 ElevenLabs "Daniel 1" spoken conceptual word clips fetch & decode cleanly
+          let wordsOk = SPOKEN_WORD_CLIPS.length === 19;
+          let minWordDur = 99;
+          let maxWordDur = 0;
+          for (const clip of SPOKEN_WORD_CLIPS) {
+            const res = await fetch(clip.url);
+            const ct = res.headers.get('content-type') || '';
+            if (!res.ok || ct.includes('text/html')) {
+              wordsOk = false;
+              break;
+            }
+            const buf = await decodeCtx.decodeAudioData(await res.arrayBuffer());
+            minWordDur = Math.min(minWordDur, buf.duration);
+            maxWordDur = Math.max(maxWordDur, buf.duration);
+            if (!(buf.duration > 0.35 && buf.duration < 4.5)) wordsOk = false;
+          }
+          check(
+            wordsOk,
+            'All 19 ElevenLabs Daniel 1 spoken conceptual word clips fetch and decode cleanly',
+            `count=${SPOKEN_WORD_CLIPS.length}, dur=${minWordDur.toFixed(2)}s..${maxWordDur.toFixed(2)}s`,
+          );
+
+          // 10. Faint Center-Outward Filament Word Puff Geometry & Kinematics Check
+          await document.fonts.ready;
+          const puffGeom = buildPuffWordGeometry('Join semilattice', 42);
+          const renderPuffSnapshot = (progress) => {
+            snapCtx.globalCompositeOperation = 'source-over';
+            snapCtx.globalAlpha = 1;
+            snapCtx.clearRect(0, 0, W, H);
+            snapCtx.fillStyle = '#000000';
+            snapCtx.fillRect(0, 0, W, H);
+            drawPuffWordFrame(snapCtx, puffGeom, {
+              centerX: W * 0.5,
+              centerY: H * 0.5,
+              progress,
+              timeSec: 1.5 + progress * 2.0,
+              energy: 0.20,
+              hueShift: 0.18,
+              puffRadius: Math.min(W, H) * 0.26,
+              reducedMotion: false,
+            });
+            return snapCtx.getImageData(0, 0, W, H).data;
+          };
+
+          const measureMeanRadius = (pixels) => {
+            let weightedR = 0;
+            let totalLum = 0;
+            const cx = W * 0.5;
+            const cy = H * 0.5;
+            for (let y = 0; y < H; y += 2) {
+              for (let x = 0; x < W; x += 2) {
+                const o = (y * W + x) * 4;
+                const lum = (pixels[o] * 0.2126 + pixels[o + 1] * 0.7152 + pixels[o + 2] * 0.0722) / 255;
+                if (lum > 0.001) {
+                  weightedR += lum * Math.hypot(x - cx, y - cy);
+                  totalLum += lum;
+                }
+              }
+            }
+            return totalLum > 0 ? weightedR / totalLum : 0;
+          };
+
+          const pxPuffBirth = renderPuffSnapshot(0.08);
+          const rBirth = measureMeanRadius(pxPuffBirth);
+
+          const pxPuffPeak = renderPuffSnapshot(0.20);
+          const mPuffPeakAll = measureRegion(pxPuffPeak, 0.05, 0.05, 0.95, 0.95);
+          const mPuffPeakCore = measureRegion(pxPuffPeak, 0.24, 0.36, 0.76, 0.64);
+          const rPeak = measureMeanRadius(pxPuffPeak);
+          addCard('7. Faint Word Puff (p=0.20 Center)', `coreP99=${mPuffPeakCore.p99.toFixed(3)} r=${rPeak.toFixed(1)}px`);
+
+          const pxPuffExpand = renderPuffSnapshot(0.58);
+          const rExpand = measureMeanRadius(pxPuffExpand);
+
+          const pxPuffDone = renderPuffSnapshot(1.0);
+          const mPuffDone = measureRegion(pxPuffDone, 0.0, 0.0, 1.0, 1.0);
+
+          check(
+            puffGeom.strands.length >= 200
+              && mPuffPeakCore.p99 > 0.03
+              && mPuffPeakCore.p99 < 0.22
+              && mPuffPeakAll.mean < 0.015,
+            'Spoken-word filament puff renders very faintly with stroke-fitted curves (never glaring)',
+            `strands=${puffGeom.strands.length}, coreP99=${mPuffPeakCore.p99.toFixed(3)}, mean=${mPuffPeakAll.mean.toFixed(4)}`,
+          );
+          check(
+            rBirth > 20 && rPeak > rBirth * 1.22 && rExpand > rPeak * 1.32 && mPuffDone.p99 === 0,
+            'Spoken-word filament puff expands radially outward from screen center and dissolves cleanly',
+            `radius: p0.08=${rBirth.toFixed(1)}px -> p0.20=${rPeak.toFixed(1)}px -> p0.58=${rExpand.toFixed(1)}px, doneP99=${mPuffDone.p99.toFixed(4)}`,
+          );
+
+          statusEl.textContent = failures === 0 ? 'ALL CHECKS PASSED' : `${failures} FAILED`;
+          statusEl.className = failures === 0 ? 'pass' : 'fail';
+          window.__visualSuiteResult = { passed: failures === 0, failures, logs };
+        } catch (err) {
+          failures++;
+          statusEl.textContent = 'ERROR';
+          statusEl.className = 'fail';
+          reportEl.textContent = err instanceof Error ? err.stack || err.message : String(err);
+          window.__visualSuiteResult = { passed: false, failures, error: String(err), logs };
+        }
+      }
+
+      main();
+    </script>
+  </body>
+</html>
