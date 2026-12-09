@@ -258,20 +258,19 @@ export function TessellatedContact({ open, onClose, reducedMotion }: Tessellated
         shapeRendering="geometricPrecision"
         aria-hidden="true"
       >
-        <g>
+        <g opacity="0.95">
           {mesh.triangles.map((tri, idx) => {
             const isHighlighted = activeIsland === tri.island || hoveredIsland === tri.island;
             const fill = submitState === 'sent'
               ? tri.fillSent
               : (isHighlighted ? tri.fillActive : tri.fillIdle);
-            const stroke = isHighlighted ? tri.strokeActive : tri.strokeIdle;
             return (
               <polygon
                 key={idx}
                 ref={el => { polyRefs.current[idx] = el; }}
                 fill={fill}
-                stroke={stroke}
-                strokeWidth={isHighlighted ? '1.1' : '0.9'}
+                stroke={fill}
+                strokeWidth="0.55"
                 strokeLinejoin="round"
               />
             );

@@ -18,8 +18,6 @@ export interface TessTriangle {
   fillActive: string;
   /** Sent confirmation viridian/emerald facet color */
   fillSent: string;
-  strokeIdle: string;
-  strokeActive: string;
   /** Ray direction angle for 360-degree all-directions off-screen launch */
   launchAngle: number;
   /** Extra off-screen distance beyond viewport edge */
@@ -460,93 +458,78 @@ export function buildContactTessellation(width: number, height: number, seed = 0
     const ny = centroid[1] / height;
 
     // Directional upper-left amethyst key light + lower-right warm bounce + dihedral parity contrast
+    // so borderless flat-shaded triangles read unmistakably as crisp 3D facets!
     const keyLight = (1 - nx) * 0.52 + (1 - ny) * 0.48;
     const rimWarm = nx * 0.55 + ny * 0.45;
-    const dihedralFold = ((idx % 3) - 1) * 0.21;
-    const facetTilt = (rand() - 0.5) * 0.82 + dihedralFold + rimBias * 0.28;
-    const shade = Math.max(0, Math.min(1, keyLight * 0.50 + 0.36 + facetTilt * 0.50));
-    const glint = shade > 0.78 ? (shade - 0.78) * 1.35 : 0;
+    const dihedralFold = ((idx % 3) - 1) * 0.26;
+    const facetTilt = (rand() - 0.5) * 0.86 + dihedralFold + rimBias * 0.30;
+    const shade = Math.max(0, Math.min(1, keyLight * 0.50 + 0.36 + facetTilt * 0.52));
+    const glint = shade > 0.76 ? (shade - 0.76) * 1.40 : 0;
 
     let fillIdle: string;
     let fillActive: string;
     let fillSent: string;
-    let strokeIdle: string;
-    let strokeActive: string;
 
     if (island === 'frame') {
       // Architectural cohesive chassis & mullions: visibly lighter faceted slate/amethyst
-      // so the 3 recessed input wells stand out unmistakably as crisp form boxes!
-      const warm = Math.round(rimWarm * shade * 12);
-      const r = Math.min(255, Math.round(30 + shade * 42 + glint * 28 + warm));
-      const g = Math.min(255, Math.round(28 + shade * 38 + glint * 24));
-      const bl = Math.min(255, Math.round(48 + shade * 58 + glint * 34));
-      fillIdle = `rgba(${r},${g},${bl},0.94)`;
+      // so the 3 recessed input wells stand out unmistakably without any borders!
+      const warm = Math.round(rimWarm * shade * 14);
+      const r = Math.min(255, Math.round(28 + shade * 46 + glint * 30 + warm));
+      const g = Math.min(255, Math.round(26 + shade * 42 + glint * 26));
+      const bl = Math.min(255, Math.round(46 + shade * 64 + glint * 36));
+      fillIdle = `rgb(${r},${g},${bl})`;
       fillActive = fillIdle;
-      fillSent = `rgba(${Math.round(22 + shade * 28)},${Math.round(44 + shade * 46)},${Math.round(42 + shade * 42)},0.94)`;
-      strokeIdle = 'rgba(218,206,255,0.30)';
-      strokeActive = strokeIdle;
+      fillSent = `rgb(${Math.round(20 + shade * 30)},${Math.round(44 + shade * 48)},${Math.round(42 + shade * 44)})`;
     } else if (island === 'send') {
       if (accent) {
         const v = Math.round(238 + shade * 16);
-        fillIdle = `rgba(${v},${Math.round(v - 14)},${Math.round(v - 38)},0.98)`;
-        fillActive = 'rgba(255,253,246,1)';
-        fillSent = 'rgba(228,255,244,0.98)';
-        strokeIdle = 'rgba(255,246,232,0.65)';
-        strokeActive = 'rgba(255,255,255,0.9)';
+        fillIdle = `rgb(${v},${Math.round(v - 14)},${Math.round(v - 38)})`;
+        fillActive = 'rgb(255,253,246)';
+        fillSent = 'rgb(228,255,244)';
       } else {
-        const r = Math.min(255, Math.round(146 + shade * 86 + glint * 22));
-        const g = Math.min(255, Math.round(54 + shade * 70 + glint * 20 + (rand() - 0.5) * 14));
-        const bl = Math.min(255, Math.round(42 + shade * 32 + glint * 12));
-        fillIdle = `rgba(${r},${g},${bl},0.96)`;
-        fillActive = `rgba(${Math.min(255, r + 24)},${Math.min(255, g + 26)},${Math.min(255, bl + 18)},0.98)`;
-        fillSent = `rgba(${Math.round(32 + shade * 42)},${Math.round(146 + shade * 68)},${Math.round(110 + shade * 48)},0.96)`;
-        strokeIdle = 'rgba(255,216,188,0.40)';
-        strokeActive = 'rgba(255,242,222,0.68)';
+        const r = Math.min(255, Math.round(138 + shade * 94 + glint * 22));
+        const g = Math.min(255, Math.round(48 + shade * 76 + glint * 20 + (rand() - 0.5) * 16));
+        const bl = Math.min(255, Math.round(38 + shade * 36 + glint * 12));
+        fillIdle = `rgb(${r},${g},${bl})`;
+        fillActive = `rgb(${Math.min(255, r + 24)},${Math.min(255, g + 26)},${Math.min(255, bl + 18)})`;
+        fillSent = `rgb(${Math.round(30 + shade * 44)},${Math.round(144 + shade * 70)},${Math.round(108 + shade * 50)})`;
       }
     } else if (island === 'close') {
       if (accent) {
         // The 8 crisp `×` blades
-        const r = Math.round(184 + shade * 52);
-        const g = Math.round(172 + shade * 48);
-        const bl = Math.round(218 + shade * 34);
-        fillIdle = `rgba(${r},${g},${bl},0.96)`;
-        fillActive = 'rgba(255,232,216,0.99)';
+        const r = Math.round(186 + shade * 54);
+        const g = Math.round(174 + shade * 50);
+        const bl = Math.round(220 + shade * 34);
+        fillIdle = `rgb(${r},${g},${bl})`;
+        fillActive = 'rgb(255,234,218)';
         fillSent = fillIdle;
-        strokeIdle = 'rgba(238,228,255,0.55)';
-        strokeActive = 'rgba(255,245,236,0.85)';
       } else {
         // Recessed close button tile surround
-        const r = Math.round(18 + shade * 20);
-        const g = Math.round(16 + shade * 18);
-        const bl = Math.round(30 + shade * 30);
-        fillIdle = `rgba(${r},${g},${bl},0.95)`;
-        fillActive = `rgba(${Math.round(88 + shade * 42)},${Math.round(38 + shade * 24)},${Math.round(44 + shade * 24)},0.97)`;
+        const r = Math.round(15 + shade * 22);
+        const g = Math.round(14 + shade * 20);
+        const bl = Math.round(26 + shade * 34);
+        fillIdle = `rgb(${r},${g},${bl})`;
+        fillActive = `rgb(${Math.round(88 + shade * 44)},${Math.round(38 + shade * 24)},${Math.round(44 + shade * 24)})`;
         fillSent = fillIdle;
-        strokeIdle = 'rgba(196,182,238,0.26)';
-        strokeActive = 'rgba(255,198,176,0.58)';
       }
     } else {
       // Recessed `name`, `email`, and `message` input wells:
-      // Clearly recessed deeper than the `frame` chassis (10..34 vs 30..86), yet distinctly
-      // faceted triangle-by-triangle so each input box itself is visibly built of triangles!
-      const r = Math.round(10 + shade * 20 + glint * 12);
-      const g = Math.round(10 + shade * 19 + glint * 11);
-      const bl = Math.round(18 + shade * 32 + glint * 18);
-      fillIdle = `rgba(${r},${g},${bl},0.94)`;
+      // Distinctly faceted borderless dark obsidian-indigo planes (8..36 luminance)
+      const r = Math.round(8 + shade * 22 + glint * 14);
+      const g = Math.round(8 + shade * 21 + glint * 13);
+      const bl = Math.round(15 + shade * 36 + glint * 20);
+      fillIdle = `rgb(${r},${g},${bl})`;
 
       // Hover / focus illuminates ONLY this input well's triangles into mineral glacier-teal
-      const ar = Math.round(15 + shade * 28 + glint * 16);
-      const ag = Math.round(30 + shade * 48 + glint * 22);
-      const ab = Math.round(46 + shade * 64 + glint * 26);
-      fillActive = `rgba(${ar},${ag},${ab},0.96)`;
+      const ar = Math.round(13 + shade * 30 + glint * 18);
+      const ag = Math.round(28 + shade * 52 + glint * 24);
+      const ab = Math.round(44 + shade * 68 + glint * 28);
+      fillActive = `rgb(${ar},${ag},${ab})`;
 
-      const sr = Math.round(12 + shade * 22);
-      const sg = Math.round(34 + shade * 44);
-      const sb = Math.round(32 + shade * 38);
-      fillSent = `rgba(${sr},${sg},${sb},0.95)`;
-
-      strokeIdle = 'rgba(192,180,238,0.23)';
-      strokeActive = 'rgba(138,230,236,0.54)';
+      const sr = Math.round(11 + shade * 24);
+      const sg = Math.round(34 + shade * 46);
+      const sb = Math.round(32 + shade * 40);
+      fillSent = `rgb(${sr},${sg},${sb})`;
     }
 
     const launchAngle = idx * 2.39996323 + (rand() - 0.5) * 0.28;
@@ -562,8 +545,6 @@ export function buildContactTessellation(width: number, height: number, seed = 0
       fillIdle,
       fillActive,
       fillSent,
-      strokeIdle,
-      strokeActive,
       launchAngle,
       launchOvershoot: 140 + rand() * 360,
       launchSpin: (rand() - 0.5) * Math.PI * 2.4,
