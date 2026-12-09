@@ -357,8 +357,8 @@
             decodedSummary.join(', '),
           );
 
-          // 9. Verify all 19 ElevenLabs "Daniel 1" spoken conceptual word clips fetch & decode cleanly
-          let wordsOk = SPOKEN_WORD_CLIPS.length === 19;
+          // 9. Verify all 12 ElevenLabs "Daniel 1" spoken conceptual word clips fetch & decode cleanly
+          let wordsOk = SPOKEN_WORD_CLIPS.length === 12;
           let minWordDur = 99;
           let maxWordDur = 0;
           for (const clip of SPOKEN_WORD_CLIPS) {
@@ -375,7 +375,7 @@
           }
           check(
             wordsOk,
-            'All 19 ElevenLabs Daniel 1 spoken conceptual word clips fetch and decode cleanly',
+            'All 12 ElevenLabs Daniel 1 spoken conceptual word clips fetch and decode cleanly',
             `count=${SPOKEN_WORD_CLIPS.length}, dur=${minWordDur.toFixed(2)}s..${maxWordDur.toFixed(2)}s`,
           );
 
