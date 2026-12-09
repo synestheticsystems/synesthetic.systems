@@ -490,6 +490,17 @@
             `tris=${tess.triangles.length}, areaSum=${totalArea.toFixed(1)}/${expectedBoxArea}, islands=${JSON.stringify(islandCounts)}, areaRatio=${(maxArea / minArea).toFixed(1)}x`,
           );
 
+          // 18. Pure WebAudio fast-start ambient head clip verification (iOS Safari zero-MediaElement path)
+          const headRes = await fetch('/ambience/heads/haze.mp3');
+          const headBytes = headRes.ok ? await headRes.arrayBuffer() : new ArrayBuffer(0);
+          const headDecodeCtx = new OfflineAudioContext(2, 48000, 48000);
+          const headAudioBuf = headBytes.byteLength > 10000 ? await headDecodeCtx.decodeAudioData(headBytes.slice(0)) : null;
+          check(
+            Boolean(headAudioBuf && headAudioBuf.duration >= 8.5 && headAudioBuf.duration <= 9.5),
+            'Pure WebAudio fast-start ambient head MP3 decodes cleanly via BaseAudioContext.decodeAudioData',
+            `bytes=${headBytes.byteLength}, duration=${headAudioBuf ? headAudioBuf.duration.toFixed(2) : '0'}s`,
+          );
+
           statusEl.textContent = failures === 0 ? 'ALL CHECKS PASSED' : `${failures} FAILED`;
           statusEl.className = failures === 0 ? 'pass' : 'fail';
           window.__visualSuiteResult = { passed: failures === 0, failures, logs };

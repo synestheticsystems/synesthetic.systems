@@ -187,10 +187,20 @@ function App() {
     }
 
     // Auto-unlock background ambience on first user interaction if browser blocked initial autostart
-    // (include click + touchend because iOS Safari only unlocks WebAudio on touchend/click, not pointerdown!)
-    const onFirstGesture = () => {
+    // (include touchstart + touchend + click for instant first-touch iOS Safari WebAudio unlock;
+    // skip pre-setting `'playback'` session when tapping the mic toggle so `toggleListening()` enters
+    // `'play-and-record'` directly without a double AVAudioSession switch!)
+    const onFirstGesture = (e: Event) => {
+      if (e.target instanceof Element && e.target.closest('[data-mic-toggle]')) {
+        return;
+      }
       if (!statusRef.current.muted) {
         engine.unlockAmbientIfNeeded();
+      }
+    };
+    const onVisibility = () => {
+      if (!document.hidden && !statusRef.current.muted) {
+        engine.resumeIfInterrupted();
       }
     };
     // Mild quieting mode on recent mouse movement: lowers music gently & pauses spoken words
@@ -207,19 +217,23 @@ function App() {
       lastMouseY = e.clientY;
     };
 
+    window.addEventListener('touchstart', onFirstGesture, { passive: true });
     window.addEventListener('pointerdown', onFirstGesture, { passive: true });
     window.addEventListener('touchend', onFirstGesture, { passive: true });
     window.addEventListener('click', onFirstGesture, { passive: true });
     window.addEventListener('keydown', onFirstGesture);
     window.addEventListener('pointermove', onMouseMove, { passive: true });
+    document.addEventListener('visibilitychange', onVisibility);
 
     return () => {
       if (testPuffTimer) window.clearTimeout(testPuffTimer);
+      window.removeEventListener('touchstart', onFirstGesture);
       window.removeEventListener('pointerdown', onFirstGesture);
       window.removeEventListener('touchend', onFirstGesture);
       window.removeEventListener('click', onFirstGesture);
       window.removeEventListener('keydown', onFirstGesture);
       window.removeEventListener('pointermove', onMouseMove);
+      document.removeEventListener('visibilitychange', onVisibility);
       engine.destroy();
       audioRef.current = null;
     };
@@ -363,11 +377,13 @@ function App() {
       : hasAmbience
         ? 'Mic + Ambience'
         : 'Live Mic'
-    : hasAmbience
-      ? audioStatus.muted
-        ? 'Ambience (Muted)'
-        : 'Ambience · Click shape'
-      : 'Quiet · Click shape';
+    : audioStatus.micDenied
+      ? 'Mic Blocked'
+      : hasAmbience
+        ? audioStatus.muted
+          ? 'Ambience (Muted)'
+          : 'Ambience · Click shape'
+        : 'Quiet · Click shape';
 
   return (
     <main className={`experience ${ready ? 'is-ready' : ''} ${fallback ? 'is-fallback' : ''}`}>

@@ -331,10 +331,24 @@ export class SynestheticAudioEngine {
   private ambientVisualSend: GainNode | null = null;
   private ambientChorusGain: GainNode | null = null;
   private ambientSpeakerGain: GainNode | null = null;
-  private ambientAudio: HTMLAudioElement | null = null;
-  private ambientMediaNode: MediaElementAudioSourceNode | null = null;
-  private ambientSourceGain: GainNode | null = null;
-  private activeAmbientTrack: AmbientTrackId = 'none';
+  private ambientHeadRaw = new Map<AmbientTrackId, ArrayBuffer>();
+  private ambientFullRaw = new Map<AmbientTrackId, ArrayBuffer>();
+  private ambientHeadBuffers = new Map<AmbientTrackId, AudioBuffer>();
+  private ambientFullBuffers = new Map<AmbientTrackId, AudioBuffer>();
+  private ambientLoadingHead = new Map<AmbientTrackId, Promise<AudioBuffer | null>>();
+  private ambientLoadingFull = new Map<AmbientTrackId, Promise<AudioBuffer | null>>();
+  private activeAmbientVoice: {
+    trackId: AmbientTrackId;
+    kind: 'head' | 'full';
+    source: AudioBufferSourceNode;
+    gainNode: GainNode;
+    startedAtCtxTime: number;
+  } | null = null;
+  private retiringVoices = new Set<{
+    source: AudioBufferSourceNode;
+    gainNode: GainNode;
+    timer: number;
+  }>();
   private ambientTrack: AmbientTrackId = 'haze';
   private ambientLevel = 0.35;
   private ambientChorus = 0.0;
@@ -365,6 +379,8 @@ export class SynestheticAudioEngine {
   };
 
   private state: AudioState = 'silent';
+  private wantMicSession = false;
+  private micPending = false;
   private micDenied = false;
   private muted = false;
   private disposed = false;
@@ -418,8 +434,15 @@ export class SynestheticAudioEngine {
     if (partial.ambientChorus !== undefined) this.ambientChorus = Math.max(0, Math.min(1, partial.ambientChorus));
     if (partial.wordLevel !== undefined) this.wordLevel = Math.max(0, Math.min(1, partial.wordLevel));
     this.syncParams();
-    if (trackChanged && !this.muted && (this.ctx || unlock)) {
-      this.prepareAndPlayAmbient(unlock);
+    if (trackChanged) {
+      if (this.ambientTrack === 'none') {
+        this.stopAmbientSource();
+        this.ambientMissing = false;
+        this.syncParams();
+        this.emitStatus();
+      } else if (!this.muted) {
+        this.prepareAndPlayAmbient(unlock);
+      }
     } else if (unlock && !this.muted) {
       this.unlockAmbientIfNeeded();
     }
@@ -427,9 +450,10 @@ export class SynestheticAudioEngine {
   }
 
   /**
-   * Preloads the selected ambient stream immediately on page load and attempts
-   * optimistic autoplay (succeeds immediately on engaged tabs; otherwise stays
-   * pre-buffered at the track's musical entry offset for <20ms start on first tap).
+   * Preloads the selected ambient track via two-stage pure WebAudio (`141 KB`
+   * fast-start head MP3 + full gapless loop MP3) immediately on page load and
+   * attempts optimistic WebAudio autostart (or sits decoded in RAM for 0 ms
+   * instant start on first touch on iOS Safari).
    */
   startAmbientAutostart() {
     if (this.disposed || this.muted) return;
@@ -442,31 +466,45 @@ export class SynestheticAudioEngine {
   }
 
   /**
-   * Runs synchronously inside user-gesture handlers (`pointerdown`, `touchend`,
-   * `click`, `keydown`). Idempotent across multi-event gesture sequences—never
-   * cancels or restarts an in-flight download or already-playing stream!
+   * Runs synchronously inside user-gesture handlers (`touchstart`, `touchend`,
+   * `pointerdown`, `click`, `keydown`). Unlocks WebAudio via `ctx.resume()` +
+   * 1-sample hardware wake buffer and starts pure WebAudio ambient playback.
    */
   unlockAmbientIfNeeded(): void {
     if (this.disposed || this.muted) return;
+    const ctx = this.ensureContextSync(true, true);
     if (this.ambientTrack !== 'none') {
       this.prepareAndPlayAmbient(true);
-    } else if (this.wordLevel > 0.005) {
-      this.ensureContextSync(true);
     }
-    this.syncWordScheduler();
+    if (ctx && (ctx.state as string) === 'running') {
+      this.startOrUpgradeAmbientPlayback();
+      this.syncWordScheduler();
+    }
+  }
+
+  /**
+   * Recovers WebAudio if iOS Safari put `AudioContext` into `'interrupted'`
+   * across lock screen, Control Center, or app switches.
+   */
+  resumeIfInterrupted(): void {
+    if (this.disposed || this.muted || !this.ctx) return;
+    const st = this.ctx.state as string;
+    if (st !== 'running' && st !== 'closed') {
+      void this.ctx.resume().catch(() => {});
+    }
   }
 
   setMuted(muted: boolean) {
     this.muted = muted;
     if (muted) {
       this.clearWordTimer();
-      if (this.ambientAudio && !this.ambientAudio.paused) {
-        try { this.ambientAudio.pause(); } catch { /* ignore */ }
-      }
-      this.ambientPlaying = false;
+      this.stopAmbientSource();
     }
     this.syncParams();
-    if (!muted) this.syncWordScheduler();
+    if (!muted) {
+      if (this.ambientTrack !== 'none') this.prepareAndPlayAmbient(true);
+      this.syncWordScheduler();
+    }
     this.emitStatus();
   }
 
@@ -514,16 +552,20 @@ export class SynestheticAudioEngine {
     try {
       const nav = navigator as Navigator & { audioSession?: { type: string } };
       if (nav.audioSession) {
-        nav.audioSession.type = wantMic ? 'play-and-record' : 'playback';
+        const desired = wantMic ? 'play-and-record' : 'playback';
+        if (nav.audioSession.type !== desired) {
+          nav.audioSession.type = desired;
+        }
       }
     } catch {
       /* ignore on browsers without W3C AudioSession */
     }
   }
 
-  private ensureContextSync(tryResume = true): AudioContext | null {
+  private ensureContextSync(tryResume = true, gestureWake = false): AudioContext | null {
     if (this.disposed) return null;
-    this.syncIosAudioSession(this.state === 'listening');
+    // Never overwrite `'play-and-record'` back to `'playback'` while mic startup is in flight!
+    this.syncIosAudioSession(this.wantMicSession || this.state === 'listening');
     if (!this.ctx) {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       const created = new AudioCtx({ latencyHint: 'interactive' });
@@ -542,14 +584,9 @@ export class SynestheticAudioEngine {
 
       created.addEventListener('statechange', () => {
         if (this.disposed) return;
-        if (
-          created.state === 'running'
-          && !this.muted
-          && this.ambientTrack !== 'none'
-          && this.ambientAudio
-          && this.ambientAudio.paused
-        ) {
-          void this.ambientAudio.play().catch(() => {});
+        if ((created.state as string) === 'running' && !this.muted && this.ambientTrack !== 'none') {
+          this.preloadAmbientTrack(this.ambientTrack);
+          this.startOrUpgradeAmbientPlayback();
         }
         this.syncParams();
         this.syncWordScheduler();
@@ -557,8 +594,21 @@ export class SynestheticAudioEngine {
       });
     }
 
-    if (tryResume && this.ctx.state === 'suspended') {
+    const st = this.ctx.state as string;
+    if (tryResume && st !== 'running' && st !== 'closed') {
       void this.ctx.resume().catch(() => {});
+      if (gestureWake) {
+        // Classic iOS WebKit CoreAudio hardware-pump wake: schedule a 1-sample silent buffer synchronously in the touch gesture
+        try {
+          const silent = this.ctx.createBuffer(1, 1, this.ctx.sampleRate);
+          const wakeSrc = this.ctx.createBufferSource();
+          wakeSrc.buffer = silent;
+          wakeSrc.connect(this.ctx.destination);
+          wakeSrc.start(0);
+        } catch {
+          /* ignore */
+        }
+      }
     }
     return this.disposed ? null : this.ctx;
   }
@@ -566,7 +616,8 @@ export class SynestheticAudioEngine {
   private async ensureContext(): Promise<AudioContext | null> {
     const ctx = this.ensureContextSync(true);
     if (!ctx) return null;
-    if (ctx.state === 'suspended') {
+    const st = ctx.state as string;
+    if (st !== 'running' && st !== 'closed') {
       try { await ctx.resume(); } catch { /* ignore */ }
     }
     return this.disposed ? null : ctx;
@@ -816,49 +867,228 @@ export class SynestheticAudioEngine {
     scheduleNext(5.0, 7.0);
   }
 
-  private stopAmbientSource(immediate = false) {
-    const prevAudio = this.ambientAudio;
-    const prevMedia = this.ambientMediaNode;
-    const prevGain = this.ambientSourceGain;
-    this.ambientAudio = null;
-    this.ambientMediaNode = null;
-    this.ambientSourceGain = null;
-    this.activeAmbientTrack = 'none';
-    this.ambientPlaying = false;
-
-    const releaseMedia = () => {
-      if (prevAudio) {
-        try { prevAudio.pause(); } catch { /* ignore */ }
-        try {
-          prevAudio.removeAttribute('src');
-          prevAudio.load();
-        } catch { /* ignore */ }
-      }
-      try { prevMedia?.disconnect(); } catch { /* ignore */ }
-      try { prevGain?.disconnect(); } catch { /* ignore */ }
+  private retireAmbientVoice(
+    voice: { source: AudioBufferSourceNode; gainNode: GainNode },
+    fadeSec: number,
+  ) {
+    const release = (entry?: { source: AudioBufferSourceNode; gainNode: GainNode; timer: number }) => {
+      if (entry) this.retiringVoices.delete(entry);
+      try { voice.source.stop(); } catch { /* ignore */ }
+      try { voice.source.disconnect(); } catch { /* ignore */ }
+      try { voice.gainNode.disconnect(); } catch { /* ignore */ }
     };
 
-    if (!immediate && prevAudio && prevGain && this.ctx && this.ctx.state === 'running') {
+    if (fadeSec > 0 && this.ctx && (this.ctx.state as string) === 'running') {
       const now = this.ctx.currentTime;
       try {
-        prevGain.gain.cancelScheduledValues(now);
-        prevGain.gain.setValueAtTime(prevGain.gain.value, now);
-        prevGain.gain.linearRampToValueAtTime(0, now + 0.08);
+        voice.gainNode.gain.cancelScheduledValues(now);
+        voice.gainNode.gain.setValueAtTime(voice.gainNode.gain.value, now);
+        voice.gainNode.gain.linearRampToValueAtTime(0, now + fadeSec);
       } catch {
-        /* ignore */
+        release();
+        return;
       }
-      window.setTimeout(releaseMedia, 110);
+      const entry = {
+        source: voice.source,
+        gainNode: voice.gainNode,
+        timer: 0,
+      };
+      entry.timer = window.setTimeout(() => release(entry), Math.round((fadeSec + 0.05) * 1000));
+      this.retiringVoices.add(entry);
     } else {
-      releaseMedia();
+      release();
+    }
+  }
+
+  private stopAmbientSource(immediate = false) {
+    const cur = this.activeAmbientVoice;
+    this.activeAmbientVoice = null;
+    this.ambientPlaying = false;
+
+    if (cur) {
+      this.retireAmbientVoice(cur, immediate ? 0 : 0.10);
+    }
+    if (immediate) {
+      for (const entry of Array.from(this.retiringVoices)) {
+        window.clearTimeout(entry.timer);
+        this.retiringVoices.delete(entry);
+        try { entry.source.stop(); } catch { /* ignore */ }
+        try { entry.source.disconnect(); } catch { /* ignore */ }
+        try { entry.gainNode.disconnect(); } catch { /* ignore */ }
+      }
     }
   }
 
   /**
-   * Streams ambient tracks via a pre-buffered `<audio preload="auto">` element
-   * fed into `MediaElementAudioSourceNode` so playback begins after the first
-   * ~64 KB chunk (~150 ms) instead of waiting for a 6.5 MB full-file download
-   * + 3.5-minute `decodeAudioData`, and never cancels in-flight loads on extra taps.
+   * Preloads both the tiny 141 KB fast-start head MP3 (`/ambience/heads/<id>.mp3`)
+   * and the full gapless loop MP3 into pure WebAudio `AudioBuffer`s—completely
+   * eliminating `<audio>` + `MediaElementAudioSourceNode` (which iOS WebKit silences
+   * or blocks separately from WebAudio!), while preserving ~30-50 ms startup.
    */
+  private preloadAmbientTrack(trackId: AmbientTrackId): void {
+    if (this.disposed || trackId === 'none') return;
+    const meta = AMBIENT_TRACKS.find(t => t.id === trackId);
+    if (!meta || !meta.url) return;
+
+    const ctx = this.ensureContextSync(false);
+    if (!ctx) return;
+
+    // 1. Fast-start 141 KB head clip (~9s starting at musical entry offset)
+    if (!this.ambientFullBuffers.has(trackId) && !this.ambientHeadBuffers.has(trackId) && !this.ambientLoadingHead.has(trackId)) {
+      const headUrl = `/ambience/heads/${trackId}.mp3`;
+      const headTask = (async (): Promise<AudioBuffer | null> => {
+        try {
+          let raw = this.ambientHeadRaw.get(trackId);
+          if (!raw) {
+            const res = await fetch(headUrl);
+            const ct = res.headers.get('content-type') || '';
+            if (!res.ok || ct.includes('text/html')) return null;
+            raw = await res.arrayBuffer();
+            this.ambientHeadRaw.set(trackId, raw);
+          }
+          const decoded = await ctx.decodeAudioData(raw.slice(0));
+          this.ambientHeadBuffers.set(trackId, decoded);
+          if (!this.disposed && this.ambientTrack === trackId) {
+            this.startOrUpgradeAmbientPlayback();
+          }
+          return decoded;
+        } catch {
+          return null;
+        } finally {
+          this.ambientLoadingHead.delete(trackId);
+        }
+      })();
+      this.ambientLoadingHead.set(trackId, headTask);
+    }
+
+    // 2. Full gapless loop track in parallel background stream
+    if (!this.ambientFullBuffers.has(trackId) && !this.ambientLoadingFull.has(trackId)) {
+      const fullUrl = meta.url;
+      const fullTask = (async (): Promise<AudioBuffer | null> => {
+        try {
+          let raw = this.ambientFullRaw.get(trackId);
+          if (!raw) {
+            const res = await fetch(fullUrl);
+            const ct = res.headers.get('content-type') || '';
+            if (!res.ok || ct.includes('text/html')) {
+              if (!this.disposed && this.ambientTrack === trackId && !this.ambientHeadBuffers.has(trackId)) {
+                this.ambientMissing = true;
+                this.emitStatus();
+              }
+              return null;
+            }
+            raw = await res.arrayBuffer();
+            this.ambientFullRaw.set(trackId, raw);
+          }
+          const decoded = await ctx.decodeAudioData(raw.slice(0));
+          this.ambientFullBuffers.set(trackId, decoded);
+          this.ambientMissing = false;
+          if (!this.disposed && this.ambientTrack === trackId) {
+            this.startOrUpgradeAmbientPlayback();
+          }
+          return decoded;
+        } catch {
+          return null;
+        } finally {
+          this.ambientLoadingFull.delete(trackId);
+        }
+      })();
+      this.ambientLoadingFull.set(trackId, fullTask);
+    }
+  }
+
+  private startOrUpgradeAmbientPlayback(): void {
+    if (this.disposed || this.muted || this.ambientTrack === 'none' || !this.ctx || !this.ambientGain) {
+      if (this.muted || this.ambientTrack === 'none') this.stopAmbientSource();
+      return;
+    }
+    if ((this.ctx.state as string) !== 'running') return;
+
+    const trackId = this.ambientTrack;
+    const fullBuf = this.ambientFullBuffers.get(trackId);
+    const headBuf = this.ambientHeadBuffers.get(trackId);
+    const cur = this.activeAmbientVoice;
+
+    if (cur && cur.trackId === trackId) {
+      if (cur.kind === 'full' || !fullBuf) return;
+
+      // Seamless 350 ms crossfade upgrade from 9s fast-start `head` buffer to full gapless loop!
+      const now = this.ctx.currentTime;
+      const startOffset = TRACK_START_OFFSETS_SEC[trackId] ?? 0;
+      const elapsed = Math.max(0, now - cur.startedAtCtxTime);
+      const fullOffset = (startOffset + elapsed) % fullBuf.duration;
+
+      const fullSrc = this.ctx.createBufferSource();
+      fullSrc.buffer = fullBuf;
+      fullSrc.loop = true;
+
+      const fullGain = this.ctx.createGain();
+      fullGain.gain.setValueAtTime(0, now);
+      fullGain.gain.linearRampToValueAtTime(1, now + 0.35);
+
+      fullSrc.connect(fullGain);
+      fullGain.connect(this.ambientGain);
+      fullSrc.start(now, fullOffset);
+
+      this.retireAmbientVoice(cur, 0.35);
+      this.activeAmbientVoice = {
+        trackId,
+        kind: 'full',
+        source: fullSrc,
+        gainNode: fullGain,
+        startedAtCtxTime: now - elapsed,
+      };
+      this.ambientPlaying = true;
+      this.ambientMissing = false;
+      this.syncParams();
+      this.emitStatus();
+      return;
+    }
+
+    if (!fullBuf && !headBuf) {
+      this.preloadAmbientTrack(trackId);
+      return;
+    }
+
+    if (cur) {
+      this.retireAmbientVoice(cur, 0.14);
+      this.activeAmbientVoice = null;
+    }
+
+    const useFull = Boolean(fullBuf);
+    const buf = (fullBuf ?? headBuf)!;
+    const kind: 'head' | 'full' = useFull ? 'full' : 'head';
+    // Head clips are already pre-sliced starting at TRACK_START_OFFSETS_SEC[trackId]!
+    const rawOffset = useFull ? (TRACK_START_OFFSETS_SEC[trackId] ?? 0) : 0;
+    const safeOffset = rawOffset < buf.duration - 1 ? rawOffset : 0;
+
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    src.loop = true;
+
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0, now);
+    g.gain.linearRampToValueAtTime(1, now + 0.16);
+
+    src.connect(g);
+    g.connect(this.ambientGain);
+    src.start(now, safeOffset);
+
+    this.activeAmbientVoice = {
+      trackId,
+      kind,
+      source: src,
+      gainNode: g,
+      startedAtCtxTime: now,
+    };
+    this.ambientPlaying = true;
+    this.ambientMissing = false;
+    this.syncParams();
+    this.syncWordScheduler();
+    this.emitStatus();
+  }
+
   private prepareAndPlayAmbient(attemptPlay: boolean): void {
     const trackId = this.ambientTrack;
     const meta = AMBIENT_TRACKS.find(t => t.id === trackId);
@@ -874,86 +1104,9 @@ export class SynestheticAudioEngine {
     const ctx = this.ensureContextSync(attemptPlay);
     if (this.disposed || !ctx || !this.ambientGain) return;
 
-    // Idempotent fast path: track element & WebAudio node are already wired!
-    if (this.ambientAudio && this.ambientMediaNode && this.activeAmbientTrack === trackId) {
-      if (attemptPlay && !this.muted && this.ambientAudio.paused) {
-        if (this.ambientSourceGain) {
-          const now = ctx.currentTime;
-          this.ambientSourceGain.gain.cancelScheduledValues(now);
-          this.ambientSourceGain.gain.setValueAtTime(0, now);
-          this.ambientSourceGain.gain.linearRampToValueAtTime(1, now + 0.14);
-        }
-        void this.ambientAudio.play().catch(() => {});
-      }
-      return;
-    }
-
-    this.stopAmbientSource();
-
-    const audio = new Audio();
-    audio.preload = 'auto';
-    audio.loop = true;
-    (audio as HTMLAudioElement & { playsInline?: boolean }).playsInline = true;
-    audio.src = meta.url;
-
-    const startOffset = TRACK_START_OFFSETS_SEC[trackId] ?? 0;
-    if (startOffset > 0) {
-      const seekToEntry = () => {
-        if (this.ambientAudio !== audio || this.disposed) return;
-        try {
-          if (audio.duration > startOffset + 2 && audio.currentTime < startOffset) {
-            audio.currentTime = startOffset;
-          }
-        } catch {
-          /* ignore */
-        }
-      };
-      if (audio.readyState >= 1) seekToEntry();
-      else audio.addEventListener('loadedmetadata', seekToEntry, { once: true });
-    }
-
-    const srcGain = ctx.createGain();
-    const now = ctx.currentTime;
-    srcGain.gain.setValueAtTime(0, now);
-    srcGain.gain.linearRampToValueAtTime(1, now + 0.16);
-
-    const mediaNode = ctx.createMediaElementSource(audio);
-    mediaNode.connect(srcGain);
-    srcGain.connect(this.ambientGain);
-
-    this.ambientAudio = audio;
-    this.ambientMediaNode = mediaNode;
-    this.ambientSourceGain = srcGain;
-    this.activeAmbientTrack = trackId;
-    this.ambientMissing = false;
-
-    audio.addEventListener('playing', () => {
-      if (this.ambientAudio !== audio || this.disposed) return;
-      this.ambientPlaying = true;
-      this.ambientMissing = false;
-      this.syncParams();
-      this.syncWordScheduler();
-      this.emitStatus();
-    });
-
-    audio.addEventListener('pause', () => {
-      if (this.ambientAudio !== audio || this.disposed) return;
-      this.ambientPlaying = false;
-      this.syncParams();
-      this.emitStatus();
-    });
-
-    audio.addEventListener('error', () => {
-      if (this.ambientAudio !== audio || this.disposed) return;
-      this.ambientPlaying = false;
-      this.ambientMissing = true;
-      this.syncParams();
-      this.emitStatus();
-    });
-
-    // Setting audio.src with preload='auto' starts streaming immediately; attempt autoplay right away when unmuted
-    if (attemptPlay && !this.muted) {
-      void audio.play().catch(() => {});
+    this.preloadAmbientTrack(trackId);
+    if (attemptPlay && !this.muted && (ctx.state as string) === 'running') {
+      this.startOrUpgradeAmbientPlayback();
     }
     this.syncParams();
     this.emitStatus();
@@ -986,88 +1139,136 @@ export class SynestheticAudioEngine {
     }
   }
 
-  async toggleListening(): Promise<AudioStatusSnapshot> {
-    const ctx = await this.ensureContext();
-    if (this.disposed || !ctx) return this.getStatus();
+  toggleListening(): Promise<AudioStatusSnapshot> {
+    if (this.disposed || this.micPending) return Promise.resolve(this.getStatus());
 
     if (this.state === 'listening') {
+      this.wantMicSession = false;
       this.stopMicOnly();
       this.state = 'silent';
       this.syncIosAudioSession(false);
+      // Switching iOS AVAudioSession from play-and-record back to playback can briefly interrupt AudioContext
+      if (this.ctx && (this.ctx.state as string) !== 'running' && (this.ctx.state as string) !== 'closed') {
+        void this.ctx.resume().catch(() => {});
+      }
       this.syncParams();
       this.emitStatus();
-      return this.getStatus();
+      return Promise.resolve(this.getStatus());
     }
 
+    // Lock `wantMicSession = true` BEFORE `ensureContextSync` so `navigator.audioSession.type`
+    // is set to `'play-and-record'` and NEVER overwritten back to `'playback'` during startup!
+    this.wantMicSession = true;
     this.syncIosAudioSession(true);
 
-    // Ensure background ambience & spoken-word scheduler also start once audio is unlocked
+    const ctx = this.ensureContextSync(true, true);
+    if (this.disposed || !ctx) {
+      this.wantMicSession = false;
+      return Promise.resolve(this.getStatus());
+    }
+
     if (!this.muted && this.ambientTrack !== 'none') {
       this.prepareAndPlayAmbient(true);
     }
-    this.syncWordScheduler();
 
-    if (navigator.mediaDevices?.getUserMedia) {
-      try {
-        // CRITICAL FOR PHRASE-ONSET INTEGRITY:
-        // Disable WebRTC `noiseSuppression` & `autoGainControl` so Chrome's VAD gate
-        // never swallows the first 80-150 ms of a new phrase or clamps sustain tails!
-        // Keep `echoCancellation: true` for open-speaker feedback protection, and use
-        // our own always-open 3.2x preamp + fast WebAudio compressor for full levels.
-        const stream = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: false,
-            autoGainControl: false,
-          },
-        });
-        if (this.disposed) {
-          stream.getTracks().forEach(t => t.stop());
-          return this.getStatus();
-        }
-        this.micDenied = false;
-        this.micStream = stream;
-        this.micSource = ctx.createMediaStreamSource(stream);
-
-        const hp = ctx.createBiquadFilter();
-        hp.type = 'highpass';
-        hp.frequency.value = 80;
-        hp.Q.value = 0.707;
-
-        const lp = ctx.createBiquadFilter();
-        lp.type = 'lowpass';
-        lp.frequency.value = 8500;
-        lp.Q.value = 0.707;
-
-        // Strong linear preamp compensating for raw un-AGC'd mic level (+10.6 dB before 1.55x makeup + 2.0x master)
-        const micGain = ctx.createGain();
-        micGain.gain.value = 3.4;
-
-        const micAnalyser = ctx.createAnalyser();
-        micAnalyser.fftSize = 512;
-        this.micAnalyser = micAnalyser;
-
-        this.micSource.connect(hp);
-        hp.connect(lp);
-        lp.connect(micGain);
-        lp.connect(micAnalyser);
-        if (this.dsp) micGain.connect(this.dsp.input);
-        this.micNodes = [hp, lp, micGain, micAnalyser];
-
-        this.state = 'listening';
-        this.syncParams();
-        this.emitStatus();
-        return this.getStatus();
-      } catch {
-        this.micDenied = true;
-        this.emitStatus();
-      }
-    } else {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      this.wantMicSession = false;
+      this.syncIosAudioSession(false);
       this.micDenied = true;
       this.emitStatus();
+      return Promise.resolve(this.getStatus());
     }
 
-    return this.getStatus();
+    // CRITICAL FOR iOS SAFARI: Invoke `getUserMedia()` synchronously in the exact
+    // click/tap call stack BEFORE any `await` so WebKit transient user activation never expires!
+    this.micPending = true;
+    const mediaPromise = navigator.mediaDevices
+      .getUserMedia({
+        audio: {
+          echoCancellation: { ideal: true },
+          noiseSuppression: { ideal: false },
+          autoGainControl: { ideal: false },
+        },
+      })
+      .catch((err: unknown) => {
+        if (err instanceof DOMException && (err.name === 'OverconstrainedError' || err.name === 'TypeError')) {
+          return navigator.mediaDevices.getUserMedia({ audio: true });
+        }
+        throw err;
+      });
+
+    return this.finishEnableMic(ctx, mediaPromise);
+  }
+
+  private async finishEnableMic(
+    ctx: AudioContext,
+    mediaPromise: Promise<MediaStream>,
+  ): Promise<AudioStatusSnapshot> {
+    try {
+      const stream = await mediaPromise;
+      this.micPending = false;
+      if (this.disposed || !this.wantMicSession) {
+        stream.getTracks().forEach(t => t.stop());
+        return this.getStatus();
+      }
+
+      // Re-assert `'play-and-record'` and resume `AudioContext` if iOS Safari put it into
+      // `'interrupted'` / `'suspended'` while presenting the microphone permission prompt
+      // or reconfiguring CoreAudio VPIO hardware!
+      this.syncIosAudioSession(true);
+      if ((ctx.state as string) !== 'running' && (ctx.state as string) !== 'closed') {
+        try { await ctx.resume(); } catch { /* ignore */ }
+      }
+
+      this.micDenied = false;
+      this.micStream = stream;
+      this.micSource = ctx.createMediaStreamSource(stream);
+
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.value = 80;
+      hp.Q.value = 0.707;
+
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 8500;
+      lp.Q.value = 0.707;
+
+      // Strong linear preamp compensating for raw un-AGC'd mic level (+10.6 dB before 1.45x makeup + 2.0x master)
+      const micGain = ctx.createGain();
+      micGain.gain.value = 3.4;
+
+      const micAnalyser = ctx.createAnalyser();
+      micAnalyser.fftSize = 512;
+      this.micAnalyser = micAnalyser;
+
+      this.micSource.connect(hp);
+      hp.connect(lp);
+      lp.connect(micGain);
+      lp.connect(micAnalyser);
+      if (this.dsp) micGain.connect(this.dsp.input);
+      this.micNodes = [hp, lp, micGain, micAnalyser];
+
+      this.state = 'listening';
+      if (!this.muted && this.ambientTrack !== 'none') {
+        this.startOrUpgradeAmbientPlayback();
+      }
+      this.syncParams();
+      this.syncWordScheduler();
+      this.emitStatus();
+      return this.getStatus();
+    } catch {
+      this.micPending = false;
+      this.wantMicSession = false;
+      this.syncIosAudioSession(false);
+      // Recover playback AudioContext if iOS interrupted it during a dismissed permission sheet
+      if ((ctx.state as string) !== 'running' && (ctx.state as string) !== 'closed') {
+        void ctx.resume().catch(() => {});
+      }
+      this.micDenied = true;
+      this.emitStatus();
+      return this.getStatus();
+    }
   }
 
   sampleFeatures(dt: number): AudioFeatures {

@@ -67,6 +67,7 @@
   justify-content: center;
   outline: none;
   -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
 }
 
 .geo-toggle:focus-visible {
@@ -79,6 +80,7 @@
   height: 36px;
   display: block;
   overflow: visible;
+  pointer-events: none;
 }
 
 .geo-toggle-contact {
@@ -566,16 +568,18 @@
   }
   .geo-toggle {
     left: 18px;
-    bottom: max(20px, env(safe-area-inset-bottom));
+    bottom: max(24px, calc(env(safe-area-inset-bottom, 0px) + 12px));
+    width: 52px;
+    height: 52px;
   }
   .geo-toggle-contact {
     left: auto;
     right: 18px;
   }
   .filament-links-bar {
-    left: 68px;
-    right: 68px;
-    bottom: max(20px, env(safe-area-inset-bottom));
+    left: 72px;
+    right: 72px;
+    bottom: max(24px, calc(env(safe-area-inset-bottom, 0px) + 12px));
     gap: 8px;
     justify-content: space-around;
   }

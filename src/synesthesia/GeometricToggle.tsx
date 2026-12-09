@@ -251,6 +251,7 @@ export function GeometricToggle({
     <button
       type="button"
       className={`geo-toggle ${variant === 'contact' ? 'geo-toggle-contact' : ''}`}
+      data-mic-toggle={variant === 'mic' ? 'true' : undefined}
       onClick={onToggle}
       aria-pressed={active}
       aria-label={ariaLabel}
