@@ -135,7 +135,7 @@ function App() {
   useEffect(() => {
     const engine = new SynestheticAudioEngine(status => setAudioStatus(status), testSignalOnLoad);
     engine.setWordListener(event => {
-      if (paramsRef.current.wordPuffs) {
+      if (paramsRef.current.wordPuffs !== false) {
         wordPuffRef.current?.spawn(event);
       }
     });
@@ -159,7 +159,7 @@ function App() {
     if (testPuffOnLoad) {
       const sample = SPOKEN_WORD_CLIPS[4];
       testPuffTimer = window.setTimeout(() => {
-        if (paramsRef.current.wordPuffs) {
+        if (paramsRef.current.wordPuffs !== false) {
           wordPuffRef.current?.spawn({
             slug: sample.slug,
             label: sample.label,
@@ -337,7 +337,7 @@ function App() {
       <WordPuffOverlay
         ref={wordPuffRef}
         featuresRef={featuresRef}
-        enabled={params.wordPuffs}
+        enabled={params.wordPuffs !== false}
         reducedMotion={reducedMotion}
       />
 
@@ -504,13 +504,13 @@ function App() {
                       <button
                         type="button"
                         role="switch"
-                        aria-checked={params.wordPuffs}
+                        aria-checked={params.wordPuffs !== false}
                         aria-labelledby="word-puffs-label"
-                        className={`lab-switch ${params.wordPuffs ? 'is-on' : ''}`}
-                        onClick={() => updateParam('wordPuffs', !params.wordPuffs)}
+                        className={`lab-switch ${params.wordPuffs !== false ? 'is-on' : ''}`}
+                        onClick={() => updateParam('wordPuffs', !(params.wordPuffs !== false))}
                       >
                         <span className="lab-switch-dot" aria-hidden="true" />
-                        <span>{params.wordPuffs ? 'On' : 'Off'}</span>
+                        <span>{params.wordPuffs !== false ? 'On' : 'Off'}</span>
                       </button>
                     </div>
                     {audioStatus.ambientMissing && params.ambientTrack !== 'none' && (

@@ -21,13 +21,13 @@
   opacity: 1;
 }
 
-/* Very faint center-outward spoken-word filament puff layer */
+/* Very faint center-outward spoken-word filament puff layer
+   (uses native premultiplied alpha + Canvas2D 'lighter' so Safari Metal compositing never drops fullscreen blend layers) */
 .word-puff-overlay {
   position: absolute;
   inset: 0;
   z-index: 2;
   pointer-events: none;
-  mix-blend-mode: screen;
 }
 
 .word-puff-canvas {

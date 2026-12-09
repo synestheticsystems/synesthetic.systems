@@ -158,7 +158,7 @@ function fitMaskFilamentCurves(
   // Bucket interior stroke points into a tight spatial grid to link true stroke-local neighbors
   const cellSize = Math.max(8, Math.round(fontSize * 0.29));
   const grid = new Map<string, number[]>();
-  const nodeCount = Math.min(nodeCap, Math.max(nodeFloor, Math.round(points.length * (nodeCap > 1000 ? 0.40 : 0.48))));
+  const nodeCount = Math.min(nodeCap, Math.max(nodeFloor, Math.round(points.length * (nodeCap > 1000 ? 0.45 : 0.48))));
   const nodes: [number, number][] = [];
 
   for (let i = 0; i < nodeCount; i++) {
@@ -333,8 +333,8 @@ export function buildPuffWordGeometry(rawText: string, fontSize: number, seed?: 
     width,
     height,
     fontSize,
-    1050,
-    300,
+    1200,
+    340,
     rand,
   );
 
@@ -379,8 +379,8 @@ export function buildPuffWordGeometry(rawText: string, fontSize: number, seed?: 
       curl: (rand() - 0.5) * 1.45,
       spin: (rand() - 0.5) * 1.75,
       hueT: (c.mx - padX) / Math.max(80, textW) + (rand() - 0.5) * 0.04,
-      alpha: 0.28 + rand() * 0.36,
-      width: 0.45 + rand() * 0.55,
+      alpha: 0.30 + rand() * 0.36,
+      width: 0.52 + rand() * 0.60,
       phase: rand() * Math.PI * 2,
     };
   });
@@ -413,29 +413,30 @@ export function drawPuffWordFrame(
   const p = opts.progress;
   if (p <= 0 || p >= 1 || geom.strands.length === 0) return;
 
-  // Soft inhalation arrival (0..0.20) into a long, airy outward dissolve
-  const u = Math.min(1, p / 0.20);
+  // Soft inhalation arrival (0..0.14), ~1s ghostly readable plateau while the word
+  // is spoken, then a long, airy outward filament dissolve (0.30..1.0)
+  const u = Math.min(1, p / 0.14);
   const fadeIn = u * u * (3 - 2 * u);
-  const v = Math.max(0, (p - 0.16) / 0.84);
-  const fadeOut = Math.pow(1 - v, 2.2);
+  const v = Math.max(0, (p - 0.28) / 0.72);
+  const fadeOut = Math.pow(1 - v, 1.95);
   const env = fadeIn * fadeOut;
 
-  // Intentionally calibrated very, very faint (~15-20% of the corner wordmark's
-  // luminance) so words appear as subliminal ghostly filament breath
+  // Calibrated genuinely faint & ghostly (~25-30% of the corner wordmark) yet
+  // clearly perceptible in the central fovea over active Music · Haze visuals
   const energy = Math.max(0, Math.min(1, opts.energy));
-  const prom = env * (0.064 + energy * 0.024);
+  const prom = env * (0.092 + energy * 0.036);
   if (prom < 0.004) return;
 
-  const fastArrival = 1 - Math.pow(1 - p, 2.7);
-  const outwardGlide = Math.pow(p, 1.48);
+  const fastArrival = 1 - Math.pow(1 - Math.min(1, p / 0.32), 2.4);
+  const outwardGlide = Math.pow(p, 1.38);
   const scale = opts.reducedMotion
     ? 0.96 + p * 0.08
-    : 0.46 + 0.54 * fastArrival + 0.78 * outwardGlide;
+    : 0.44 + 0.54 * fastArrival + 0.84 * outwardGlide;
 
-  // Individual curved filaments gently unweave and billow radially outward from center
+  // Coheres as it puffs out from center, softly loosening into 360-degree drifting filaments
   const billow = opts.reducedMotion
     ? 0
-    : Math.pow(Math.max(0, (p - 0.06) / 0.94), 1.45);
+    : Math.pow(Math.max(0, (p - 0.10) / 0.90), 1.42);
 
   const motionScale = opts.reducedMotion ? 0 : 1;
   const micro = motionScale * (0.35 + energy * 0.95);

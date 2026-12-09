@@ -40,10 +40,11 @@ function computePuffFontSize(text: string, vw: number, vh: number): number {
  */
 export const WordPuffOverlay = forwardRef<WordPuffOverlayHandle, WordPuffOverlayProps>(
   function WordPuffOverlay({ featuresRef, enabled, reducedMotion }, ref) {
+    const isEnabled = enabled !== false;
     const canvasRef = useRef<HTMLCanvasElement>(null);
-    const enabledRef = useRef(enabled);
+    const enabledRef = useRef(isEnabled);
     const reducedRef = useRef(reducedMotion);
-    enabledRef.current = enabled;
+    enabledRef.current = isEnabled;
     reducedRef.current = reducedMotion;
 
     const puffsRef = useRef<ActivePuff[]>([]);
@@ -72,7 +73,7 @@ export const WordPuffOverlay = forwardRef<WordPuffOverlayHandle, WordPuffOverlay
           }
           if (geom.strands.length === 0) return;
 
-          const lifeSec = Math.max(3.0, Math.min(4.2, (event.duration || 1.1) + 1.95));
+          const lifeSec = Math.max(3.5, Math.min(4.6, (event.duration || 1.1) + 2.45));
           const hueSeed = ((hashTextSeed(event.slug) >>> 0) % 997) / 997;
           puffsRef.current.push({
             geom,
@@ -95,11 +96,11 @@ export const WordPuffOverlay = forwardRef<WordPuffOverlayHandle, WordPuffOverlay
     }), []);
 
     useEffect(() => {
-      if (!enabled) {
+      if (!isEnabled) {
         puffsRef.current.length = 0;
         clearCanvasRef.current?.();
       }
-    }, [enabled]);
+    }, [isEnabled]);
 
     useEffect(() => {
       let disposed = false;
@@ -137,7 +138,7 @@ export const WordPuffOverlay = forwardRef<WordPuffOverlayHandle, WordPuffOverlay
         }
       };
 
-      const tick = (nowMs: number) => {
+      const tick = () => {
         if (disposed) return;
         const puffs = puffsRef.current;
         const canvas = canvasRef.current;
@@ -149,6 +150,9 @@ export const WordPuffOverlay = forwardRef<WordPuffOverlayHandle, WordPuffOverlay
           return;
         }
 
+        // Always read performance.now() (matching bornMs) to avoid WebKit rAF timeline epoch skew!
+        const nowMs = performance.now();
+
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ctx.clearRect(0, 0, cssW, cssH);
 
@@ -157,25 +161,24 @@ export const WordPuffOverlay = forwardRef<WordPuffOverlayHandle, WordPuffOverlay
         const timeSec = nowMs * 0.001;
         const centerX = cssW * 0.5;
         const centerY = cssH * 0.5;
-        const puffRadius = Math.min(cssW, cssH) * 0.26;
+        const puffRadius = Math.min(cssW, cssH) * 0.28;
 
         let writeIdx = 0;
         for (let i = 0; i < puffs.length; i++) {
           const puff = puffs[i];
-          const progress = (nowMs - puff.bornMs) / puff.lifeMs;
+          const rawElapsed = Math.max(0, nowMs - puff.bornMs);
+          const progress = rawElapsed / puff.lifeMs;
           if (progress >= 1) continue;
-          if (progress > 0) {
-            drawPuffWordFrame(ctx, puff.geom, {
-              centerX,
-              centerY,
-              progress,
-              timeSec,
-              energy,
-              hueShift: puff.hueShift,
-              puffRadius,
-              reducedMotion: reducedRef.current,
-            });
-          }
+          drawPuffWordFrame(ctx, puff.geom, {
+            centerX,
+            centerY,
+            progress: Math.max(0.002, progress),
+            timeSec,
+            energy,
+            hueShift: puff.hueShift,
+            puffRadius,
+            reducedMotion: reducedRef.current,
+          });
           puffs[writeIdx++] = puff;
         }
         puffs.length = writeIdx;

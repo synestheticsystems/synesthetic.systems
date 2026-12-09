@@ -436,14 +436,14 @@
 
           check(
             puffGeom.strands.length >= 200
-              && mPuffPeakCore.p99 > 0.03
-              && mPuffPeakCore.p99 < 0.22
-              && mPuffPeakAll.mean < 0.015,
-            'Spoken-word filament puff renders very faintly with stroke-fitted curves (never glaring)',
+              && mPuffPeakCore.p99 > 0.18
+              && mPuffPeakCore.p99 < 0.42
+              && mPuffPeakAll.mean < 0.025,
+            'Spoken-word filament puff renders faintly yet perceptibly over active visuals',
             `strands=${puffGeom.strands.length}, coreP99=${mPuffPeakCore.p99.toFixed(3)}, mean=${mPuffPeakAll.mean.toFixed(4)}`,
           );
           check(
-            rBirth > 20 && rPeak > rBirth * 1.22 && rExpand > rPeak * 1.32 && mPuffDone.p99 === 0,
+            rBirth > 20 && rPeak > rBirth * 1.25 && rExpand > rPeak * 1.28 && mPuffDone.p99 === 0,
             'Spoken-word filament puff expands radially outward from screen center and dissolves cleanly',
             `radius: p0.08=${rBirth.toFixed(1)}px -> p0.20=${rPeak.toFixed(1)}px -> p0.58=${rExpand.toFixed(1)}px, doneP99=${mPuffDone.p99.toFixed(4)}`,
           );

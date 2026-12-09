@@ -313,6 +313,8 @@ export class SynestheticAudioEngine {
 
   private micStream: MediaStream | null = null;
   private micSource: MediaStreamAudioSourceNode | null = null;
+  private micAnalyser: AnalyserNode | null = null;
+  private micPcmBuf = new Float32Array(512);
   private micNodes: AudioNode[] = [];
 
   private dsp: ChorusDspHandle | null = null;
@@ -616,7 +618,8 @@ export class SynestheticAudioEngine {
     };
 
     // If user is actively speaking into the live mic right now, wait politely for a pause
-    if (this.state === 'listening' && (this.analyzer?.features.rms ?? 0) > 0.08) {
+    // (measured strictly on raw mic input so background ambience never blocks spoken words!)
+    if (this.state === 'listening' && this.getMicInputRms() > 0.045) {
       scheduleNext(3.0, 3.5);
       return;
     }
@@ -789,7 +792,19 @@ export class SynestheticAudioEngine {
     this.emitStatus();
   }
 
+  private getMicInputRms(): number {
+    if (!this.micAnalyser) return 0;
+    this.micAnalyser.getFloatTimeDomainData(this.micPcmBuf);
+    let sum = 0;
+    for (let i = 0; i < this.micPcmBuf.length; i++) {
+      const s = this.micPcmBuf[i];
+      sum += s * s;
+    }
+    return Math.sqrt(sum / this.micPcmBuf.length);
+  }
+
   private stopMicOnly() {
+    this.micAnalyser = null;
     for (const node of this.micNodes) {
       try { node.disconnect(); } catch { /* ignore */ }
     }
@@ -861,11 +876,16 @@ export class SynestheticAudioEngine {
         const micGain = ctx.createGain();
         micGain.gain.value = 3.4;
 
+        const micAnalyser = ctx.createAnalyser();
+        micAnalyser.fftSize = 512;
+        this.micAnalyser = micAnalyser;
+
         this.micSource.connect(hp);
         hp.connect(lp);
         lp.connect(micGain);
+        lp.connect(micAnalyser);
         if (this.dsp) micGain.connect(this.dsp.input);
-        this.micNodes = [hp, lp, micGain];
+        this.micNodes = [hp, lp, micGain, micAnalyser];
 
         this.state = 'listening';
         this.syncParams();
